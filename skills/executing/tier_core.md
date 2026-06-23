@@ -10,6 +10,10 @@
 4. 跑验证 — 运行测试，看到通过结果为止
 5. 同步状态 — 更新 tasks.md / SHARED_TASK_NOTES.md
 
+执行前默认先过两道检查：
+- **Execution Gate**：最小可交付结果、验证方式、是否引入无关抽象
+- **Surgical Diff Check**：每个改动文件是否都能直接追溯到当前任务
+
 ## Iron Law
 
 **NO COMPLETE WITHOUT TESTS PASSING FIRST**

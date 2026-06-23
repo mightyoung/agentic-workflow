@@ -4,6 +4,15 @@ phase: EXPLORING
 status: implemented
 description: Deep exploration through Socratic questioning to uncover user's deeper thoughts and assumptions
 tags: [phase, exploration, socratic, deep-dive]
+route_terms:
+  - 探索
+  - 研究一下
+  - 深入
+  - 本质
+  - 想法
+  - explore
+  - investigate
+route_synopsis: 探索问题空间 深入研究方向 挖掘本质 假设澄清 发现潜在路径
 tiers:
   - tier_core
   - tier_process

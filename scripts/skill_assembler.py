@@ -6,9 +6,10 @@ Replaces the flat PHASE_PROMPTS dict with a tiered file-based system:
   - tier_core.md     (25%) — method skeleton + iron law (~100 tokens)
   - tier_process.md  (50%) — key steps + decision points (~400 tokens)
   - tier_full.md     (75%) — full methodology (~1000 tokens)
-  - tier_reference.md(100%) — examples + edge cases (~2000 tokens)
+  - tier_reference.md(opt-in) — examples + edge cases (~2000 tokens)
 
-Each activation_level loads the corresponding tiers cumulatively.
+Activation levels load core/process/full cumulatively.
+`tier_reference` is opt-in and no longer included implicitly at 100%.
 
 Usage:
     from skill_assembler import assemble_skill_prompt
@@ -87,11 +88,93 @@ def load_tiers(phase: str, activation_level: int) -> list[str]:
     for threshold, filename, _desc in TIERS:
         if activation_level < threshold:
             break
+        if filename == "tier_reference.md":
+            continue
         content = _load_tier_file(phase_dir, filename)
         if content:
             contents.append(content)
 
     return contents
+
+
+def _normalize_reference_selectors(
+    selectors: bool | str | list[str] | tuple[str, ...] | set[str] | None,
+) -> list[str]:
+    """Normalize selector input into a lowercase list."""
+    if selectors in (None, False, True):
+        return []
+    if isinstance(selectors, str):
+        items = [selectors]
+    else:
+        items = list(selectors)
+    return [item.strip().lower() for item in items if str(item).strip()]
+
+
+def _extract_markdown_sections(content: str) -> tuple[list[str], list[tuple[str, str]]]:
+    """Split markdown into a preamble and H2 sections."""
+    lines = content.splitlines()
+    preamble: list[str] = []
+    sections: list[tuple[str, str]] = []
+    current_heading: str | None = None
+    current_lines: list[str] = []
+
+    for line in lines:
+        if line.startswith("## "):
+            if current_heading is not None:
+                sections.append((current_heading, "\n".join(current_lines).strip()))
+            current_heading = line[3:].strip()
+            current_lines = [line]
+            continue
+        if current_heading is None:
+            preamble.append(line)
+        else:
+            current_lines.append(line)
+
+    if current_heading is not None:
+        sections.append((current_heading, "\n".join(current_lines).strip()))
+
+    return preamble, sections
+
+
+def _matches_reference_selector(heading: str, selectors: list[str]) -> bool:
+    """Return True when a markdown section heading matches any selector."""
+    heading_lower = heading.lower()
+    return any(selector in heading_lower or heading_lower in selector for selector in selectors)
+
+
+def load_reference_tier(
+    phase: str,
+    selectors: bool | str | list[str] | tuple[str, ...] | set[str] | None = None,
+) -> str | None:
+    """Load the optional reference tier for a phase.
+
+    When selectors are provided, only matching H2 sections are returned.
+    """
+    phase_upper = (phase or "").upper()
+    phase_dir = _PHASE_DIR_MAP.get(phase_upper)
+    if not phase_dir:
+        return None
+    content = _load_tier_file(phase_dir, "tier_reference.md")
+    if not content:
+        return None
+
+    normalized_selectors = _normalize_reference_selectors(selectors)
+    if not normalized_selectors:
+        return content
+
+    preamble, sections = _extract_markdown_sections(content)
+    matched_sections = [
+        section_content
+        for heading, section_content in sections
+        if _matches_reference_selector(heading, normalized_selectors)
+    ]
+    if not matched_sections:
+        return None
+
+    preamble_text = "\n".join(line for line in preamble if line.strip()).strip()
+    if preamble_text:
+        return preamble_text + "\n\n" + "\n\n".join(matched_sections)
+    return "\n\n".join(matched_sections)
 
 
 def merge_tiers(tier_contents: list[str]) -> str:
@@ -173,6 +256,8 @@ def assemble_skill_prompt(
     activation_level: int,
     format_name: str = "markdown",
     model_id: str | None = None,
+    workdir: str = ".",
+    include_reference: bool | str | list[str] | tuple[str, ...] | set[str] = False,
 ) -> tuple[str, int]:
     """Assemble a skill prompt from tiered files.
 
@@ -199,6 +284,16 @@ def assemble_skill_prompt(
         return "", 0
 
     tier_contents = load_tiers(phase, activation_level)
+    reference_loaded = False
+    resolved_reference_selectors = _normalize_reference_selectors(
+        None if include_reference is True else include_reference
+    ) if include_reference else []
+    if include_reference:
+        reference_selectors = None if include_reference is True else include_reference
+        reference_content = load_reference_tier(phase, selectors=reference_selectors)
+        if reference_content:
+            tier_contents = tier_contents + [reference_content]
+            reference_loaded = True
     if not tier_contents:
         return "", 0
 
@@ -206,6 +301,22 @@ def assemble_skill_prompt(
     adapter = get_adapter(format_name)
     formatted = adapter.format(merged, phase)
     tokens = estimate_tokens(formatted)
+
+    try:
+        try:
+            from skillreduce_metrics import record_skill_injection
+        except ImportError:
+            from scripts.skillreduce_metrics import record_skill_injection
+        record_skill_injection(
+            phase=phase,
+            activation_level=activation_level,
+            estimated_tokens=tokens,
+            reference_loaded=reference_loaded,
+            reference_selectors=resolved_reference_selectors,
+            workdir=workdir,
+        )
+    except Exception:
+        pass
 
     return formatted, tokens
 
@@ -231,6 +342,11 @@ def tier_summary(phase: str) -> dict[str, int]:
     result: dict[str, int] = {}
     cumulative = ""
     for threshold, filename, desc in TIERS:
+        if filename == "tier_reference.md":
+            result[f"{threshold}%"] = result.get("75%", estimate_tokens(cumulative) if cumulative else 0)
+            content = _load_tier_file(phase_dir, filename)
+            result["reference_opt_in"] = estimate_tokens(content) if content else 0
+            continue
         content = _load_tier_file(phase_dir, filename)
         if content:
             cumulative = cumulative + "\n\n" + content if cumulative else content

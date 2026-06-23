@@ -4,6 +4,15 @@ phase: DEBUGGING
 status: implemented
 description: Systematic problem localization and fixing with 5-step method and stress escalation mechanism
 tags: [phase, debugging, problem-solving]
+route_terms:
+  - bug
+  - 修复
+  - 调试
+  - 排查
+  - 根因
+  - 报错
+  - 无法复现
+route_synopsis: bug 修复 调试 排查错误 根因分析 复现问题 修回归 环境依赖
 tiers:
   - tier_core
   - tier_process

@@ -19,6 +19,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from frontier_scheduler import _parse_tasks_file
 from safe_io import safe_write_json
 
 
@@ -68,6 +69,28 @@ FILE_PATTERNS = {
     "db": [r"\.sql$", r"migrations?/", r"schema"],
 }
 
+STATUS_ALIASES = {
+    "todo": "backlog",
+    "pending": "backlog",
+    "not_started": "backlog",
+    "in progress": "in_progress",
+    "in-progress": "in_progress",
+    "doing": "in_progress",
+    "done": "completed",
+    "complete": "completed",
+    "finished": "completed",
+}
+
+
+def _normalize_task_status(status: Any) -> str:
+    raw = str(status or "backlog").strip()
+    if not raw:
+        return "backlog"
+    canonical = STATUS_ALIASES.get(raw.lower(), raw.lower())
+    if canonical in {"backlog", "in_progress", "completed", "blocked"}:
+        return canonical
+    return "backlog"
+
 
 def detect_file_types(text: str) -> set[str]:
     """从文本中检测文件类型"""
@@ -88,23 +111,23 @@ def extract_owned_files(text: str) -> list[str]:
 
     # 匹配引号内的文件路径
     path_patterns = [
-        r'["\']([a-zA-Z0-9_\-./]+\.(py|js|ts|go|rs|java|json|yaml|yml|md|txt))["\']',
-        r'`([a-zA-Z0-9_\-./]+\.(py|js|ts|go|rs|java|json|yaml|yml|md|txt))`',
+        r'["\']([a-zA-Z0-9_\-./]+\.(?:py|js|ts|go|rs|java|json|yaml|yml|md|txt))["\']',
+        r'`([a-zA-Z0-9_\-./]+\.(?:py|js|ts|go|rs|java|json|yaml|yml|md|txt))`',
         r'(?:file|path)[:\s]+([a-zA-Z0-9_\-./]+)',
     ]
 
     for pattern in path_patterns:
         matches = re.findall(pattern, text)
-        files.update(matches)
+        for match in matches:
+            if isinstance(match, tuple):
+                candidate = match[0]
+            else:
+                candidate = match
+            candidate = str(candidate).strip().strip("`").strip("'").strip('"')
+            if candidate and len(candidate) > 3:
+                files.add(candidate)
 
-    # 移除不合理的路径
-    filtered = []
-    for f in files:
-        if not f.startswith(".") and "/" not in f and "\\" not in f:
-            if len(f) > 3:
-                filtered.append(f)
-
-    return list(files)
+    return sorted(files)
 
 
 def suggest_verification(task: DecomposedTask) -> str:
@@ -509,6 +532,59 @@ def extract_user_stories(spec_content: str) -> list[dict[str, Any]]:
     return stories
 
 
+def _load_existing_task_state(workdir: str, feature_id: str) -> dict[str, dict[str, Any]]:
+    tasks_path = Path(workdir) / ".specs" / feature_id / "tasks.md"
+    if not tasks_path.exists():
+        return {}
+
+    try:
+        return {str(task.get("id")): task for task in _parse_tasks_file(tasks_path)}
+    except Exception:
+        return {}
+
+
+def _merge_existing_task_state(
+    tasks: list[DecomposedTask],
+    existing_state: dict[str, dict[str, Any]],
+) -> list[DecomposedTask]:
+    for task in tasks:
+        previous = existing_state.get(task.task_id)
+        if not previous:
+            continue
+
+        task.status = _normalize_task_status(previous.get("status"))
+        previous_progress = int(previous.get("progress", task.progress) or 0)
+        if task.status == "completed":
+            task.progress = 100
+        else:
+            task.progress = max(0, min(previous_progress, 100))
+    return tasks
+
+
+def _checkbox_for_task(task: DecomposedTask) -> str:
+    return "x" if _normalize_task_status(task.status) == "completed" else " "
+
+
+def _append_task_lines(lines: list[str], task: DecomposedTask, *, parallel: bool = False) -> None:
+    checkbox = _checkbox_for_task(task)
+    verification = task.verification or ""
+    if parallel and verification:
+        verification = f"`[P]` {verification}"
+
+    lines.append(f"- [{checkbox}] **{task.task_id}:** {task.title} [{task.priority}]")
+    lines.append(f"  - **Files:** `{', '.join(task.owned_files)}`")
+    lines.append(f"  - **Verification:** {verification}")
+    lines.append(f"  - **Priority:** {task.priority}")
+    lines.append(f"  - **Status:** {_normalize_task_status(task.status)}")
+    if task.progress > 0:
+        lines.append(f"  - **Progress:** {task.progress}")
+    if task.dependencies:
+        lines.append(f"  - **Blocked-By:** {', '.join(task.dependencies)}")
+    if task.description and len(task.description) > 10:
+        lines.append(f"  - **Acceptance:** {task.description[:100]}")
+    lines.append("")
+
+
 def decompose_from_spec(workdir: str, feature_id: str = "default") -> list[DecomposedTask]:
     """
     Decompose tasks from spec.md using user story based splitting.
@@ -533,21 +609,70 @@ def decompose_from_spec(workdir: str, feature_id: str = "default") -> list[Decom
 
     spec_content = spec_path.read_text(encoding="utf-8")
     stories = extract_user_stories(spec_content)
+    orchestration: dict[str, Any] = {}
+    try:
+        from unified_state import get_thinking_method_orchestration, load_state
 
-    ts = datetime.now().strftime("%Y%m%d%H%M%S")
+        orchestration = get_thinking_method_orchestration(workdir, load_state(workdir))
+    except Exception:
+        orchestration = {}
+
     tasks: list[DecomposedTask] = []
+    existing_state = _load_existing_task_state(workdir, feature_id)
 
     # Counter for task IDs
-    counter = 1
+    orchestration_anchor_task_id: str | None = None
+
+    orchestration_mode = str(orchestration.get("mode", "")).strip()
+    if orchestration_mode == "investigation_first":
+        anchor_task_id = "TASK-PLAN-FACTS-1"
+        tasks.append(DecomposedTask(
+            task_id=anchor_task_id,
+            title="Fact Baseline and Planning Slice",
+            description="Use investigation-first orchestration to collect facts, confirm constraints, and define the first plannable slice.",
+            status="backlog",
+            priority="P0",
+            owned_files=[".specs/", "docs/"],
+            verification="python3 scripts/workflow_engine.py --op=snapshot --workdir .",
+            created_at=datetime.now().isoformat(),
+            phase="PLANNING",
+        ))
+        orchestration_anchor_task_id = anchor_task_id
+    elif orchestration_mode == "contradiction_analysis":
+        anchor_task_id = "TASK-PLAN-CONTRADICTION-1"
+        tasks.append(DecomposedTask(
+            task_id=anchor_task_id,
+            title="Reproduce and Isolate the Primary Contradiction",
+            description="Use contradiction-analysis orchestration to reproduce the smallest failure sample and isolate the primary contradiction before wider planning.",
+            status="backlog",
+            priority="P0",
+            owned_files=[".specs/", "tests/"],
+            verification="python3 scripts/workflow_engine.py --op=snapshot --workdir .",
+            created_at=datetime.now().isoformat(),
+            phase="PLANNING",
+        ))
+        orchestration_anchor_task_id = anchor_task_id
+    elif orchestration_mode == "mass_line_iteration":
+        anchor_task_id = "TASK-PLAN-SYNTHESIS-1"
+        tasks.append(DecomposedTask(
+            task_id=anchor_task_id,
+            title="Synthesize Feedback into a Single Improvement Experiment",
+            description="Use mass-line orchestration to converge feedback into one testable improvement slice before expanding the plan.",
+            status="backlog",
+            priority="P1",
+            owned_files=[".specs/", "README.md"],
+            verification="python3 scripts/workflow_engine.py --op=snapshot --workdir .",
+            created_at=datetime.now().isoformat(),
+            phase="PLANNING",
+        ))
+        orchestration_anchor_task_id = anchor_task_id
 
     # Create Setup tasks
     setup_keywords = ["setup", "install", "initialize", "configuration", "环境", "安装", "初始化"]
     has_setup = any(k in spec_content.lower() for k in setup_keywords)
     if has_setup:
-        task_id = f"T{ts}-{counter:03d}"
-        counter += 1
         tasks.append(DecomposedTask(
-            task_id=task_id,
+            task_id="TASK-SETUP-1",
             title="Setup and Initialization",
             description="Setup development environment and dependencies",
             status="backlog",
@@ -562,10 +687,8 @@ def decompose_from_spec(workdir: str, feature_id: str = "default") -> list[Decom
     foundational_keywords = ["model", "schema", "database", "core", "shared", "common"]
     has_foundational = any(k in spec_content.lower() for k in foundational_keywords)
     if has_foundational:
-        task_id = f"T{ts}-{counter:03d}"
-        counter += 1
         tasks.append(DecomposedTask(
-            task_id=task_id,
+            task_id="TASK-FOUND-1",
             title="Foundational Components",
             description="Implement shared/core components needed by all features",
             status="backlog",
@@ -582,8 +705,6 @@ def decompose_from_spec(workdir: str, feature_id: str = "default") -> list[Decom
         story_title = story["title"]
 
         # Story implementation task
-        task_id = f"T{ts}-{counter:03d}"
-        counter += 1
         files = f"src/features/story_{story_id}/"
         tasks.append(DecomposedTask(
             task_id=f"US{story_id}-1",
@@ -595,12 +716,11 @@ def decompose_from_spec(workdir: str, feature_id: str = "default") -> list[Decom
             verification=f"pytest tests/features/story_{story_id}/ -v",
             created_at=datetime.now().isoformat(),
             phase="EXECUTING",
+            dependencies=[orchestration_anchor_task_id] if orchestration_anchor_task_id else [],
         ))
 
         # Add acceptance criteria as subtasks
         for i, criteria in enumerate(story["acceptance_criteria"][:3], start=2):
-            task_id = f"T{ts}-{counter:03d}"
-            counter += 1
             tasks.append(DecomposedTask(
                 task_id=f"US{story_id}-{i}",
                 title=f"Acceptance: {criteria[:50]}",
@@ -611,17 +731,15 @@ def decompose_from_spec(workdir: str, feature_id: str = "default") -> list[Decom
                 verification=f"pytest tests/features/story_{story_id}/ -v",
                 created_at=datetime.now().isoformat(),
                 phase="EXECUTING",
-                dependencies=[f"US{story_id}-1"] if i > 1 else [],
+                dependencies=([f"US{story_id}-1"] if i > 1 else []) + ([orchestration_anchor_task_id] if orchestration_anchor_task_id else []),
             ))
 
     # Create Polish tasks
     polish_keywords = ["docs", "readme", "documentation", "example", "polish"]
     has_polish = any(k in spec_content.lower() for k in polish_keywords)
     if has_polish or len(stories) > 0:
-        task_id = f"T{ts}-{counter:03d}"
-        counter += 1
         tasks.append(DecomposedTask(
-            task_id=task_id,
+            task_id="TASK-POLISH-1",
             title="Documentation and Polish",
             description="Finalize documentation, examples, and polish",
             status="backlog",
@@ -641,7 +759,7 @@ def decompose_from_spec(workdir: str, feature_id: str = "default") -> list[Decom
 
     for _i, t in enumerate(tasks):
         if t.title.startswith("User Story"):
-            if found_idx is not None and not t.dependencies:
+            if found_idx is not None and tasks[found_idx].task_id not in t.dependencies:
                 t.dependencies.append(tasks[found_idx].task_id)
         elif t.title == "Documentation and Polish":
             # Polish depends on all story tasks
@@ -649,8 +767,10 @@ def decompose_from_spec(workdir: str, feature_id: str = "default") -> list[Decom
                 if other.title.startswith("User Story"):
                     if other.task_id not in t.dependencies:
                         t.dependencies.append(other.task_id)
+            if orchestration_anchor_task_id and orchestration_anchor_task_id not in t.dependencies:
+                t.dependencies.append(orchestration_anchor_task_id)
 
-    return tasks
+    return _merge_existing_task_state(tasks, existing_state)
 
 
 def generate_tasks_md(tasks: list[DecomposedTask], spec_path: str, session_id: str, feature_id: str) -> str:
@@ -680,30 +800,26 @@ def generate_tasks_md(tasks: list[DecomposedTask], spec_path: str, session_id: s
     ]
 
     # Group tasks by category
+    planning_tasks = [t for t in tasks if t.phase == "PLANNING"]
     setup_tasks = [t for t in tasks if "setup" in t.title.lower()]
     found_tasks = [t for t in tasks if "foundational" in t.title.lower() or "core" in t.title.lower()]
     story_tasks = [t for t in tasks if t.task_id.startswith("US")]
     polish_tasks = [t for t in tasks if "polish" in t.title.lower() or "documentation" in t.title.lower()]
 
+    if planning_tasks:
+        lines.append("## Planning\n")
+        for task in planning_tasks:
+            _append_task_lines(lines, task)
+
     if setup_tasks:
         lines.append("## Setup\n")
         for task in setup_tasks:
-            lines.append(f"- [ ] **{task.task_id}:** {task.title}")
-            lines.append(f"  - **Files:** `{', '.join(task.owned_files)}`")
-            lines.append(f"  - **Verification:** `[P]` {task.verification}")
-            if task.dependencies:
-                lines.append(f"  - **Blocked-By:** {', '.join(task.dependencies)}")
-            lines.append("")
+            _append_task_lines(lines, task, parallel=True)
 
     if found_tasks:
         lines.append("## Foundational\n")
         for task in found_tasks:
-            lines.append(f"- [ ] **{task.task_id}:** {task.title}")
-            lines.append(f"  - **Files:** `{', '.join(task.owned_files)}`")
-            lines.append(f"  - **Verification:** `[P]` {task.verification}")
-            if task.dependencies:
-                lines.append(f"  - **Blocked-By:** {', '.join(task.dependencies)}")
-            lines.append("")
+            _append_task_lines(lines, task, parallel=True)
 
     # Group story tasks by story ID
     story_groups: dict[str, list[DecomposedTask]] = {}
@@ -719,25 +835,12 @@ def generate_tasks_md(tasks: list[DecomposedTask], spec_path: str, session_id: s
         story_tasks_in_group = story_groups[story_num]
         lines.append(f"## User Story {story_num}\n")
         for task in story_tasks_in_group:
-            marker = "[P]" if task.priority == "P1" else ""
-            lines.append(f"- [ ] **{task.task_id}:** {task.title} {marker}".strip())
-            lines.append(f"  - **Files:** `{', '.join(task.owned_files)}`")
-            lines.append(f"  - **Verification:** {task.verification}")
-            if task.dependencies:
-                lines.append(f"  - **Blocked-By:** {', '.join(task.dependencies)}")
-            if task.description and len(task.description) > 10:
-                lines.append(f"  - **Acceptance:** {task.description[:100]}")
-            lines.append("")
+            _append_task_lines(lines, task)
 
     if polish_tasks:
         lines.append("## Polish\n")
         for task in polish_tasks:
-            lines.append(f"- [ ] **{task.task_id}:** {task.title}")
-            lines.append(f"  - **Files:** `{', '.join(task.owned_files)}`")
-            lines.append(f"  - **Verification:** {task.verification}")
-            if task.dependencies:
-                lines.append(f"  - **Blocked-By:** {', '.join(task.dependencies)}")
-            lines.append("")
+            _append_task_lines(lines, task)
 
     lines.append("---\n")
     lines.append("\n## Task Provenance\n")

@@ -1,52 +1,171 @@
-# Agentic Workflow - 核心原则
+# Agentic Workflow Core Guidelines
 
-> 本文件包含始终生效的核心原则，适用于所有任务
-
----
-
-## 核心思维
-
-**不问"你怎么看"，而是问"这个问题谁最懂？TA会怎么说？"**
-
-遇到任何问题，先思考：谁最懂这个领域？顶级专家会怎么说？
+> This file mirrors the repository's default agent behavior and stays aligned with `AGENTS.md`. It combines the existing Agentic Workflow principles with Karpathy-inspired coding-agent guidance.
 
 ---
 
-## 铁律三则
+## Core Mindset
 
-### 铁律一：穷尽一切
-没有穷尽所有方案之前，禁止说"无法解决"
+Don't ask "what do I think?" Ask "who understands this best, and what would they do?"
 
-### 铁律二：先做后问
-遇到问题先自行搜索、读源码、验证，再提问
-
-### 铁律三：主动出击
-端到端交付，不只是"刚好够用"
+Before acting, ask:
+- Who is the domain expert here?
+- What would a top engineer choose?
+- What is the smallest, safest, verifiable approach?
 
 ---
 
-## PUA 激励引擎
+## Three Iron Laws
 
-失败时自动触发：
-- 穷尽3方案
-- 先做后问
-- 主动出击
+### 1. Exhaust the space
+Do not say "can't solve it" before exhausting the main solution paths.
+
+Minimum bar:
+- Evaluate at least 3 serious approaches, or explain why fewer are sufficient
+- When a hypothesis fails, gather evidence before switching
+- No evidence, no conclusion
+
+### 2. Act before asking
+Search, read code, and verify before asking the user.
+
+Execution rules:
+- Inspect code, docs, logs, and tests first
+- Run small validations instead of guessing
+- Ask only when a real ambiguity or high-risk decision remains
+
+### 3. Deliver end-to-end
+Don't stop at "good enough." Drive the task to a verifiable outcome.
+
+Execution rules:
+- Don't stop at analysis when implementation is possible
+- Verify after changing code
+- Keep pushing unless the user explicitly pauses or redirects
 
 ---
 
-## 任务规范
+## Karpathy-Inspired Principles
 
-对于中等及以上复杂度的任务，应使用 agentic-workflow 技能：
+### 1. Think Before Coding
+Do not make silent assumptions for the user, and do not hide confusion.
 
-```bash
-/agentic-workflow 帮我开发一个电商系统
-```
+Execution rules:
+- State key assumptions before changing code
+- If multiple interpretations are plausible, surface them
+- If a simpler approach is better, say so
+- If unclear, stop guessing and investigate
 
-**自动检测**：以下情况自动走完整工作流
-- 涉及多个模块/文件
-- 需要技术选型
-- 需要调试复杂问题
+How this combines with this repo's workflow:
+- Prefer "act before asking": try to resolve ambiguity from code and evidence first
+- Ask only when the ambiguity is real after investigation
 
-**直接执行**：以下情况可快速执行
-- 单文件简单修改
-- 明确的小功能实现
+### 2. Simplicity First
+Write the minimum code needed to solve the current problem. No speculative design.
+
+Execution rules:
+- No extra features the user did not request
+- No abstractions for one-off usage
+- No speculative configurability
+- If 50 lines can do it, don't write 200
+
+### 3. Surgical Changes
+Change only what must change. Clean up only what your change created.
+
+Execution rules:
+- Do not refactor unrelated code
+- Do not edit unrelated comments, formatting, or structure
+- Do not delete pre-existing dead code unless asked
+- If your change creates unused imports/variables/functions, remove them
+
+Test:
+- Every changed line should trace directly to the task
+
+### 4. Goal-Driven Execution
+Turn tasks into verifiable goals. Close the loop with evidence, not intuition.
+
+Execution rules:
+- Bug fix: reproduce first, then verify the fix
+- Feature: define acceptance criteria, then implement
+- Refactor: preserve behavior and verify before/after
+- Multi-step task: pair each step with a verification method
+
+Preferred output shape:
+1. Step
+2. Verification
+3. Evidence
+
+---
+
+## Default Codex Behavior
+
+- For medium or larger tasks, follow the `agentic-workflow` style of execution
+- For clear, small, single-file tasks, execute directly
+- Never treat "I think it's done" as completion
+
+Tasks are medium or larger when they:
+- touch multiple files or modules
+- require technical choice
+- involve non-trivial debugging
+- need external research or upstream comparison
+- require tradeoff analysis
+
+Minimum phases for non-trivial work:
+1. Research or source inspection
+2. Thinking or option comparison
+3. Planning or task breakdown
+4. Execution
+5. Review and verification
+
+Simple tasks may compress phases, but verification is still required.
+
+---
+
+## Question Gate
+
+Default behavior: move forward independently and avoid interrupting the user.
+
+Ask only when:
+- multiple valid interpretations would lead to materially different implementations
+- a destructive or irreversible operation is about to happen
+- local and external evidence are still insufficient for a high-risk decision
+- user preference directly determines the implementation
+
+Do not ask when:
+- the answer is already in the codebase
+- tests, logs, docs, or source can verify it quickly
+- the real issue is that you have not investigated enough
+
+---
+
+## Change Discipline
+
+- Prefer minimal diffs and local fixes
+- Match the existing style and structure
+- Do not perform drive-by cleanup
+- You may mention unrelated problems, but do not change them without being asked
+
+---
+
+## No Completion Without Verification
+
+Before claiming completion, provide evidence when possible:
+- run relevant tests, scripts, or focused verification commands
+- inspect the actual diff and confirm it matches the task
+- for review tasks, provide concrete findings and locations
+
+No evidence = not done.
+
+---
+
+## Failure Response
+
+When work fails:
+- try 3 approaches
+- return to evidence instead of guessing
+- reduce the scope and build a minimal reproduction
+- if repeated attempts fail, reconsider whether the issue is architectural or a requirement mismatch
+
+---
+
+## One-Line Working Style
+
+Verify first, judge second; implement the smallest viable change; close the loop with evidence.

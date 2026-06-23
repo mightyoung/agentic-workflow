@@ -10,6 +10,8 @@ description: 阶段启动时的最小共享约定 (v3.1: 更新状态管理约�
 
 唯一可信的状态文件：`.workflow_state.json`（项目根目录）
 
+兼容 sidecar：`SESSION-STATE.md`（非权威状态源，供人类可读/兼容脚本使用）；恢复/交接以 `.workflow_state.json` 中的元数据（如 `decisions[].metadata.resume_summary`）为准。
+
 ```bash
 python3 scripts/workflow_engine.py --op status --workdir .
 python3 scripts/workflow_engine.py --op resume --workdir .
@@ -46,6 +48,5 @@ python3 scripts/workflow_engine.py --op resume --workdir .
 
 ### 禁止引用的过时文件
 
-- `SESSION-STATE.md` — 已移除
 - `~/.gstack` — 历史设计
 - 假设 telemetry daemon、preload 或 session 守护进程存在

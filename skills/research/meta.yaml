@@ -4,6 +4,15 @@ phase: RESEARCH
 status: implemented
 description: Technical research for best practices and solutions with structured findings and evidence tracking
 tags: [phase, research]
+route_terms:
+  - 调研
+  - 搜索
+  - research
+  - 最佳实践
+  - 文档
+  - 证据
+  - 资料
+route_synopsis: 调研 搜索资料 research 最佳实践 官方文档 外部证据 findings 来源
 tiers:
   - tier_core
   - tier_process

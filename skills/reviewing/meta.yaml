@@ -4,6 +4,15 @@ phase: REVIEWING
 status: implemented
 description: Code quality, security and performance review with two-stage review process
 tags: [phase, reviewing]
+route_terms:
+  - review
+  - 审查
+  - 审核
+  - 检查代码
+  - 代码评审
+  - 质量门
+  - file:line
+route_synopsis: review 审查代码 评审质量 检查diff file line 阻断问题 回归风险
 tiers:
   - tier_core
   - tier_process

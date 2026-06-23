@@ -32,6 +32,7 @@ Research findings propagate to downstream stages via these fields:
 | `used_real_search` | Real search executed (not AI only)? | true/false |
 | `degraded_mode` | Fallback mode activated? | true/false |
 | `evidence_status` | Quality of evidence | verified/degraded |
+| `assumptions_logged` | Were key assumptions explicitly logged? | true/false |
 
 ## Core Process (Complete)
 
@@ -42,6 +43,15 @@ Formalize the research question:
 User request: [Original request]
 Research question: [Extracted core problem]
 Search scope: [Network best practices | GitHub projects | Official docs | Community discussion]
+```
+
+Before search, log:
+```markdown
+## 假设清单
+- 已确认事实: ...
+- 待验证假设: ...
+- 多种合理解释: ...
+- 当前搜索优先验证: ...
 ```
 
 ### Step 2: Execute Search
@@ -91,6 +101,11 @@ FOR EACH key_finding IN search_results:
 END
 ```
 
+Additional rules:
+- Unverified conclusions must be labeled as unverified or reliability-pending
+- Conflicting sources must be called out explicitly
+- If a clearly simpler approach exists, include it in findings instead of defaulting to the most feature-rich path
+
 **Analyze Search Results**:
 1. Web best practices: categorize by source, extract key points, mark applicable scenarios
 2. GitHub projects: name, characteristics, use cases, tech stack
@@ -104,6 +119,11 @@ Create findings file with structure:
 
 ## 研究问题
 > [Core problem description]
+
+## 假设清单
+- 已确认事实：
+- 待验证假设：
+- 多种合理解释：
 
 ## 网络最佳实践
 
@@ -130,6 +150,10 @@ Create findings file with structure:
 | Decision | Alternatives | Rationale |
 |----------|--------------|-----------|
 | choice | options | why |
+
+## 简化机会
+- 是否存在更简单方案：
+- 为什么当前建议不是过度设计：
 
 ## 待验证假设
 - Assumption 1: [description]
@@ -167,5 +191,7 @@ find .research/findings -type f -name 'findings_*.md' -size +100c | grep -q .
 - [ ] Search covered major sources (official docs, blogs, GitHub)
 - [ ] Key points extracted (not just copied)
 - [ ] Scenarios and limitations noted
+- [ ] Key assumptions were logged before search
+- [ ] Uncertainty and source conflicts were surfaced explicitly
 - [ ] Results structured for downstream use
 - [ ] No hardcoded secrets or sensitive data

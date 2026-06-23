@@ -4,59 +4,26 @@
 
 ## Entry Criteria
 
-- 已存在 `.specs/<feature>/tasks.md` 或 `.contract.json`（`task_plan.md` 仅作 legacy fallback）
-- 用户明确要求实现、修复、编写
-- 已能识别出要修改的文件或目标结果
+- 已知当前任务、目标文件、验证方式
+- 有 `.specs/<feature>/tasks.md` / `.contract.json` 时先读取；无则仅限小任务快速执行
+- 无法说明“改什么、怎么验”时，回到 PLANNING
 
-快速模式（单文件/小任务/结果明确）：可跳过完整计划维护，但仍保留最小验证动作。
+## Core Flow
 
-## Core Process Steps
+1. **Read plan**：确认当前任务、影响文件、验证命令
+2. **Prefer TDD**：先写失败测试；不适合 TDD 时至少声明验证路径
+3. **Execution Gate**：最小可交付结果、是否引入无关抽象、每个改动文件是否可追溯到任务
+4. **Implement minimally**：只做让当前任务成立所需的最小改动
+5. **Run verification**：执行相关测试 / 构建 / 脚本，直到拿到通过证据
+6. **Sync state**：更新 `tasks.md`、`.contract.json`、必要的执行笔记
 
-### Step 1 — Read The Current Plan
+## Dispatch Rule
 
-读取 `.specs/<feature>/tasks.md` 或 `.contract.json`，确认：
-- 当前要做哪一项
-- 影响哪些文件
-- 如何验证
+- 子任务彼此独立且不共享文件：可并行派发
+- 共享文件、共享状态或顺序依赖明显：保持串行
 
-不存在时：小任务直接执行；中等及以上先回 PLANNING。
+## Exit Criteria
 
-### Step 1.5 — Parallel Dispatch Decision（M/L/XL 复杂度）
-
-```
-任务中有 ≥2 个独立子任务?
-  ├─ 否 → 串行执行（常规流程）
-  └─ 是 → 子任务是否共享文件（会冲突）?
-             ├─ 是 → 串行执行（避免冲突）
-             └─ 否 → 并行派发（使用 Agent tool，run_in_background: true）
-```
-
-### Step 2 — Prefer TDD
-
-推荐顺序：写失败测试 → 最小实现 → 跑验证 → 必要时重构。
-
-### Step 2.5 — TASK_NOTES Rolling Update
-
-每个 P0 任务完成后，追加一条到 `SHARED_TASK_NOTES.md`（不修改历史）。
-超过 20 条时，合并最旧 10 条为 `## [Archived N entries]`。
-
-### Step 2.7 — Mid-Task Reflection Checkpoint（每个 P0 完成后自动触发）
-
-检索因果记忆，判断是否命中已知错误模式：
-- 精确命中 → STOP，阅读 Fix 字段，确认本次已规避
-- Entity 历史命中 → WARNING，输出历史 bug 摘要，人工确认
-- 无匹配 → CONTINUE
-
-### Step 3 — Keep State Local
-
-使用项目内状态文件维护执行上下文。
-
-### Step 4 — Use Real Tracking Scripts
-
-如需记录执行统计，使用 `run_tracker.py` / `step_recorder.py`。
-
-## Exit Criteria（全部满足）
-
-- 所有 P0 任务状态为 DONE 或 DONE_WITH_CONCERNS
-- 相关测试已运行并通过（命令输出为证）
-- `tasks.md` / `SHARED_TASK_NOTES.md` 已同步
+- P0 任务状态已同步
+- 验证命令已运行并通过
+- 当前 diff 仍保持任务边界内

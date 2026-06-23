@@ -13,6 +13,11 @@ Research phase begins when:
 
 **Step 1: Identify Research Problem**
 Extract the core research question from user request. Map search scope (network best practices | GitHub projects | official docs | community discussion).
+Before searching, log a minimal assumption set:
+- confirmed facts
+- assumptions pending verification
+- multiple plausible interpretations
+- which interpretation the search will validate first
 
 **Step 2: Execute Search**
 Use search tools in priority order (auto-degrade on unavailability):
@@ -23,12 +28,14 @@ Use search tools in priority order (auto-degrade on unavailability):
 **Step 3: Assess Source Reliability**
 Grade sources: A (official docs/RFCs—highest), B (GitHub official/open source—high), C (tech blogs/reports—medium), D (forums/personal blogs—low).
 For key findings from C/D sources: attempt cross-validation or mark "reliability pending confirmation" in findings file.
+If sources conflict, record the conflict explicitly instead of silently choosing one.
 
 **Step 4: Analyze & Structure Results**
 Extract from search results: best practices (key points + applicable scenarios), GitHub projects (characteristics + use cases), community lessons (pitfalls + experience summaries).
+Also record whether a simpler technical path exists and why the recommended path is not overengineered.
 
 **Step 5: Generate Findings File**
-Create `.research/findings/findings_{session}.md` containing: research problem, web best practices (by source), GitHub projects (table), community experience, technical decisions, pending assumptions.
+Create `.research/findings/findings_{session}.md` containing: research problem, assumption log, web best practices (by source), GitHub projects (table), community experience, technical decisions, simplification opportunities, pending assumptions.
 
 ## Key Decision Points
 

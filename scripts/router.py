@@ -21,7 +21,10 @@ Usage:
 import os
 import re
 import sys
+from pathlib import Path
 from typing import Any, Optional
+
+from runtime_profile import decide_workflow_profile
 
 # 路由关键词配置
 ROUTE_KEYWORDS = {
@@ -58,7 +61,8 @@ ROUTE_KEYWORDS = {
         "跑不通", "不能用", "失效", "超时", "卡死", "无响应",
         "不动了", "没有反应", "卡住了", "运行出错", "启动失败",
         "连接失败", "nameerror", "定位", "定位问题", "报错",
-        "运行报错", "崩溃了", "程序崩溃了", "崩溃了帮我看看"
+        "运行报错", "崩溃了", "程序崩溃了", "崩溃了帮我看看",
+        "排查", "根因", "无法复现", "环境依赖"
     ],
     "SUBAGENT": [
         "给我结果就行", "直接给我", "就要结果", "不用解释",
@@ -93,15 +97,19 @@ ROUTE_KEYWORDS = {
 # 强制触发关键词（优先级最高）
 FORCE_TRIGGERS = {
     "/agentic-workflow": "FULL_WORKFLOW",
-    "继续": "FULL_WORKFLOW",
-    "继续下一步": "FULL_WORKFLOW",
-    "继续任务": "FULL_WORKFLOW",
-    "下一步": "FULL_WORKFLOW",
-    "继续进行": "FULL_WORKFLOW",
-    "继续执行": "FULL_WORKFLOW",
-    "接着来": "FULL_WORKFLOW",
-    "继续做": "FULL_WORKFLOW"
 }
+
+RESUME_TRIGGERS = (
+    "继续",
+    "继续下一步",
+    "继续任务",
+    "下一步",
+    "继续进行",
+    "继续执行",
+    "接着来",
+    "继续做",
+    "resume",
+)
 
 # 负面触发关键词（不触发工作流）
 NEGATIVE_TRIGGERS = [
@@ -160,14 +168,15 @@ PHASE_SEQUENCES = {
 }
 
 SKILL_RERANK_TOP_K = 5
+SKILL_RERANK_META_ONLY_MARGIN = 0.08
+SKILL_RERANK_META_OVERRIDE_MARGIN = 0.25
 
 
 def _normalize_route_text(text: str) -> str:
-    return text.lower().strip()
+    return (text or "").lower().strip()
 
 
 def _extract_route_terms(text: str) -> list[str]:
-    """Extract lightweight terms for retrieval/rerank."""
     normalized = _normalize_route_text(text)
     raw_terms = re.findall(r"[\u4e00-\u9fff]{2,}|[a-zA-Z0-9_]+", normalized)
     terms: list[str] = []
@@ -178,10 +187,8 @@ def _extract_route_terms(text: str) -> list[str]:
     return terms
 
 
-def _collect_stage_candidates(text: str) -> list[dict[str, Any]]:
-    """Collect all stage candidates before reranking."""
-    text_lower = text.lower()
-    stage_priority = {
+def _stage_priority() -> dict[str, int]:
+    return {
         "DEBUGGING": 7,
         "REVIEWING": 6,
         "REFINING": 5,
@@ -194,33 +201,84 @@ def _collect_stage_candidates(text: str) -> list[dict[str, Any]]:
         "EXECUTING": 1,
         "SUBAGENT": 0,
     }
-    candidates: list[dict[str, Any]] = []
 
+
+def _collect_stage_candidates(text: str) -> list[dict[str, Any]]:
+    text_lower = _normalize_route_text(text)
+    candidates: list[dict[str, Any]] = []
+    priorities = _stage_priority()
     for stage, keywords in ROUTE_KEYWORDS.items():
         matched_keywords = [keyword for keyword in keywords if keyword in text_lower]
         if not matched_keywords:
             continue
-
         relevance = min(max(len(keyword) for keyword in matched_keywords) / max(len(text_lower), 1), 0.9)
-        priority = stage_priority.get(stage, 0)
-        confidence = min(relevance + (priority * 0.1), 0.95)
+        priority = priorities.get(stage, 0)
         candidates.append(
             {
                 "stage": stage,
-                "base_confidence": confidence,
+                "base_confidence": min(relevance + (priority * 0.1), 0.95),
                 "priority": priority,
                 "matched_keywords": matched_keywords,
                 "match_count": len(matched_keywords),
             }
         )
-
     candidates.sort(key=lambda item: (item["base_confidence"], item["priority"], item["match_count"]), reverse=True)
     return candidates
 
 
+def _load_skill_meta(stage: str, skills_dir: str = "skills") -> dict[str, Any]:
+    dir_name = stage.lower().replace("_", "-")
+    paths = [
+        Path(skills_dir) / dir_name / "meta.yaml",
+        Path(__file__).resolve().parent.parent / skills_dir / dir_name / "meta.yaml",
+    ]
+    for path in paths:
+        if not path.is_file():
+            continue
+        try:
+            import yaml  # type: ignore[import]
+
+            data = yaml.safe_load(path.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+    return {}
+
+
+def _meta_terms(meta: dict[str, Any]) -> list[str]:
+    terms: list[str] = []
+    for key in ("name", "phase", "description", "route_synopsis"):
+        value = meta.get(key)
+        if value:
+            terms.extend(_extract_route_terms(str(value)))
+    route_terms = meta.get("route_terms") or []
+    tags = meta.get("tags") or []
+    for value in list(route_terms) + list(tags):
+        terms.extend(_extract_route_terms(str(value)))
+    return list(dict.fromkeys(terms))
+
+
+def _score_meta_candidate(text: str, candidate: dict[str, Any], meta: dict[str, Any]) -> float:
+    if not meta:
+        return 0.0
+    text_lower = _normalize_route_text(text)
+    prompt_terms = set(_extract_route_terms(text))
+    meta_terms = set(_meta_terms(meta))
+    exact_hits = [term for term in meta_terms if term and term in text_lower]
+    overlap_hits = list(prompt_terms & meta_terms)
+    overlap_score = min((len(exact_hits) * 0.24) + (len(overlap_hits) * 0.12), 0.8)
+
+    score = overlap_score
+    if str(meta.get("phase", "")).upper() == str(candidate.get("stage", "")).upper():
+        score += 0.15
+    if str(meta.get("status", "")).lower() == "implemented":
+        score += 0.05
+    return min(score, 1.0)
+
+
 def _skill_body_text(skill: Any) -> str:
-    metadata = getattr(skill, "metadata", None)
     parts: list[str] = []
+    metadata = getattr(skill, "metadata", None)
     if metadata:
         parts.extend(
             [
@@ -234,162 +292,19 @@ def _skill_body_text(skill: Any) -> str:
             str(getattr(skill, "overview", "")),
             str(getattr(skill, "entry_criteria", "")),
             str(getattr(skill, "core_process", "")),
-            str(getattr(skill, "phase_prompt_template", "")),
-            str(getattr(skill, "completion_template", "")),
             str(getattr(skill, "raw_content", "")),
         ]
     )
     return "\n".join(part for part in parts if part).lower()
 
 
-def _score_skill_candidate(
-    text: str,
-    candidate: dict[str, Any],
-    skill: Any | None,
-    meta: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    """Score a stage candidate using the loaded skill body and optional meta.yaml.
+def _record_router_rerank(mode: str, workdir: str = ".") -> None:
+    try:
+        from skillreduce_metrics import record_router_rerank
 
-    ``meta`` is an optional dict loaded from the skill's meta.yaml file.  When
-    provided it augments (but never replaces) the information extracted from the
-    skill body object.  If the file was missing or unparseable, pass ``{}`` or
-    ``None`` — both are treated identically as "no meta enhancement".
-    """
-    base_confidence = float(candidate.get("base_confidence", 0.0))
-    meta = meta or {}
-
-    # --- meta.yaml bonus (applied even when skill body is unavailable) ---
-    meta_yaml_bonus = _compute_meta_yaml_bonus(text, candidate, meta)
-
-    if skill is None:
-        meta_only_score = min(base_confidence + meta_yaml_bonus, 0.98)
-        return {
-            **candidate,
-            "skill_name": meta.get("name") or None,
-            "skill_score": round(meta_yaml_bonus, 3),
-            "score": round(meta_only_score, 3),
-            "score_reason": f"no skill body; meta_yaml_bonus={meta_yaml_bonus:.3f}",
-        }
-
-    prompt_terms = _extract_route_terms(text)
-    skill_text = _skill_body_text(skill)
-    prompt_text = _normalize_route_text(text)
-    matched_terms = [term for term in prompt_terms if term and term in skill_text]
-    matched_keywords = [kw for kw in candidate.get("matched_keywords", []) if str(kw).lower() in skill_text]
-
-    term_score = len(matched_terms) / max(len(prompt_terms), 1)
-    keyword_score = len(matched_keywords) / max(len(candidate.get("matched_keywords", [])) or 1, 1)
-
-    metadata_bonus = 0.0
-    metadata = getattr(skill, "metadata", None)
-    if metadata:
-        skill_name = str(getattr(metadata, "name", "")).lower()
-        description = str(getattr(metadata, "description", "")).lower()
-        if candidate["stage"].lower() in skill_name:
-            metadata_bonus += 0.1
-        if candidate["stage"].lower() in description:
-            metadata_bonus += 0.05
-
-    exact_phrase_bonus = 0.0
-    for phrase in matched_keywords[:3]:
-        if phrase and phrase.lower() in prompt_text and phrase.lower() in skill_text:
-            exact_phrase_bonus += 0.05
-
-    skill_score = min(
-        term_score * 0.55 + keyword_score * 0.25 + metadata_bonus + exact_phrase_bonus + meta_yaml_bonus,
-        1.0,
-    )
-    combined_score = min(base_confidence * 0.45 + skill_score * 0.55, 0.98)
-
-    return {
-        **candidate,
-        "skill_name": getattr(getattr(skill, "metadata", None), "name", candidate["stage"].lower()),
-        "skill_score": round(skill_score, 3),
-        "score": round(combined_score, 3),
-        "score_reason": (
-            f"terms={matched_terms[:5]} keywords={matched_keywords[:5]}"
-            + (f" meta_yaml_bonus={meta_yaml_bonus:.3f}" if meta_yaml_bonus else "")
-        ),
-    }
-
-
-def _compute_meta_yaml_bonus(
-    text: str,
-    candidate: dict[str, Any],
-    meta: dict[str, Any],
-) -> float:
-    """Derive a small score bonus from meta.yaml fields.
-
-    This is intentionally capped at 0.15 so it cannot override the primary
-    keyword/term scoring — it is a lightweight signal, not a decision driver.
-
-    Fields used:
-    - ``phase``: exact match against the candidate stage adds +0.06
-    - ``description``: term overlap with the user text adds up to +0.04
-    - ``tags``: keyword presence in user text adds up to +0.03
-    - ``status``: "implemented" adds +0.02 as a mild availability signal
-    """
-    if not meta:
-        return 0.0
-
-    bonus = 0.0
-    stage = candidate.get("stage", "").upper()
-    text_lower = _normalize_route_text(text)
-
-    # Phase exact match
-    meta_phase = str(meta.get("phase", "")).upper()
-    if meta_phase and meta_phase == stage:
-        bonus += 0.06
-
-    # Description overlap
-    description = str(meta.get("description", "")).lower()
-    if description:
-        desc_terms = _extract_route_terms(description)
-        prompt_terms = _extract_route_terms(text)
-        if desc_terms and prompt_terms:
-            overlap = len(set(prompt_terms) & set(desc_terms))
-            bonus += min(overlap / max(len(prompt_terms), 1) * 0.08, 0.04)
-
-    # Tags overlap
-    tags = meta.get("tags", []) or []
-    if tags:
-        matched_tags = [t for t in tags if str(t).lower() in text_lower]
-        bonus += min(len(matched_tags) * 0.01, 0.03)
-
-    # Status signal
-    if str(meta.get("status", "")).lower() == "implemented":
-        bonus += 0.02
-
-    return round(min(bonus, 0.15), 4)
-
-
-def _load_skill_meta(stage: str, skills_dir: str = "skills") -> dict[str, Any]:
-    """Optionally load meta.yaml for a skill phase directory.
-
-    Returns an empty dict if the file doesn't exist or can't be parsed,
-    so callers can treat a missing file as a no-op.
-    """
-    # Map stage name to directory: stages are uppercase (e.g. EXECUTING),
-    # but directories are lowercase (e.g. executing / office-hours).
-    dir_name = stage.lower().replace("_", "-")
-    # Support both scripts/ sibling path and an explicit skills_dir
-    candidates_paths = [
-        os.path.join(skills_dir, dir_name, "meta.yaml"),
-        os.path.join(os.path.dirname(__file__), "..", skills_dir, dir_name, "meta.yaml"),
-    ]
-    for path in candidates_paths:
-        norm = os.path.normpath(path)
-        if not os.path.isfile(norm):
-            continue
-        try:
-            import yaml  # type: ignore[import]
-            with open(norm, "r", encoding="utf-8") as fh:
-                data = yaml.safe_load(fh)
-            if isinstance(data, dict):
-                return data
-        except Exception:
-            pass  # Silently fall back — meta.yaml is optional
-    return {}
+        record_router_rerank(mode, workdir=workdir)
+    except Exception:
+        pass
 
 
 def rerank_stage_candidates(
@@ -397,31 +312,66 @@ def rerank_stage_candidates(
     candidates: list[dict[str, Any]],
     skills_dir: str = "skills",
     top_k: int = SKILL_RERANK_TOP_K,
+    workdir: str = ".",
 ) -> list[dict[str, Any]]:
-    """Retrieve and rerank stage candidates using full skill bodies."""
+    """Rerank keyword candidates using lightweight meta first, skill bodies only for close calls."""
     if not candidates:
         return []
 
+    scored: list[dict[str, Any]] = []
+    for candidate in candidates[:top_k]:
+        meta = _load_skill_meta(str(candidate["stage"]), skills_dir)
+        meta_score = _score_meta_candidate(text, candidate, meta)
+        score = min(float(candidate.get("base_confidence", 0.0)) * 0.4 + meta_score * 0.6, 0.98)
+        scored.append(
+            {
+                **candidate,
+                "skill_name": meta.get("name") or str(candidate["stage"]).lower(),
+                "meta_score": round(meta_score, 3),
+                "score": round(score, 3),
+                "score_reason": f"meta_score={meta_score:.3f}",
+            }
+        )
+
+    scored.sort(key=lambda item: (item["score"], item["base_confidence"], item["priority"]), reverse=True)
+    if len(scored) == 1:
+        _record_router_rerank("meta_only", workdir=workdir)
+        return scored
+
+    score_gap = float(scored[0]["score"]) - float(scored[1]["score"])
+    top_priority = int(scored[0].get("priority", 0))
+    next_priority = int(scored[1].get("priority", 0))
+    if score_gap >= SKILL_RERANK_META_ONLY_MARGIN and (
+        top_priority >= next_priority or score_gap >= SKILL_RERANK_META_OVERRIDE_MARGIN
+    ):
+        _record_router_rerank("meta_only", workdir=workdir)
+        return scored
+
+    _record_router_rerank("body_read", workdir=workdir)
     try:
         from skill_loader import SkillLoader
     except Exception:
-        return [
-            _score_skill_candidate(
-                text, candidate, None,
-                meta=_load_skill_meta(candidate["stage"], skills_dir),
-            )
-            for candidate in candidates[:top_k]
-        ]
+        return scored
 
     loader = SkillLoader(skills_dir)
-    reranked: list[dict[str, Any]] = []
-    for candidate in candidates[:top_k]:
-        skill = loader.load_skill(candidate["stage"])
-        meta = _load_skill_meta(candidate["stage"], skills_dir)
-        reranked.append(_score_skill_candidate(text, candidate, skill, meta=meta))
-
-    reranked.sort(key=lambda item: (item["score"], item["base_confidence"], item["priority"], item["match_count"]), reverse=True)
-    return reranked
+    prompt_terms = _extract_route_terms(text)
+    body_scored: list[dict[str, Any]] = []
+    for item in scored:
+        skill = loader.load_skill(str(item["stage"]))
+        body_text = _skill_body_text(skill) if skill is not None else ""
+        matched_terms = [term for term in prompt_terms if term in body_text]
+        body_score = len(matched_terms) / max(len(prompt_terms), 1)
+        combined = min(float(item["score"]) * 0.55 + body_score * 0.45, 0.98)
+        body_scored.append(
+            {
+                **item,
+                "body_score": round(body_score, 3),
+                "score": round(combined, 3),
+                "score_reason": f"{item.get('score_reason', '')} body_terms={matched_terms[:5]}",
+            }
+        )
+    body_scored.sort(key=lambda item: (item["score"], item["base_confidence"], item["priority"]), reverse=True)
+    return body_scored
 
 
 def estimate_complexity(text: str) -> tuple[str, float]:
@@ -490,6 +440,12 @@ def check_force_trigger(text: str) -> Optional[str]:
     return None
 
 
+def check_resume_trigger(text: str) -> bool:
+    """Return True when the prompt asks to resume existing local workflow state."""
+    text_lower = text.lower()
+    return any(keyword in text_lower for keyword in RESUME_TRIGGERS)
+
+
 def detect_stage(text: str) -> tuple[str, float]:
     """
     Detect which phase to trigger.
@@ -508,8 +464,9 @@ def detect_stage(text: str) -> tuple[str, float]:
 def route(
     text: str,
     use_semantic: bool = False,
-    use_skill_rerank: bool = True,
+    use_skill_rerank: bool = False,
     skills_dir: str = "skills",
+    workdir: str = ".",
 ) -> tuple[str, str, float]:
     """
     Execute routing decision.
@@ -533,6 +490,10 @@ def route(
     if force:
         return ("FULL_WORKFLOW", "完整流程", 1.0)
 
+    # Step 2b: Resume is not a full workflow unless state exists downstream.
+    if check_resume_trigger(text):
+        return ("RESUME", "RESUME", 0.9)
+
     # Step 3: Try semantic routing if enabled
     if use_semantic:
         try:
@@ -553,22 +514,19 @@ def route(
     candidates = _collect_stage_candidates(text)
     if not candidates:
         return ("STAGE", "EXECUTING", 0.1)
-
     if use_skill_rerank and len(candidates) > 1:
-        reranked = rerank_stage_candidates(text, candidates, skills_dir=skills_dir)
+        reranked = rerank_stage_candidates(text, candidates, skills_dir=skills_dir, workdir=workdir)
         if reranked:
             best = reranked[0]
-            return ("STAGE", best["stage"], float(best["score"]))
-
+            return ("STAGE", str(best["stage"]), float(best["score"]))
     best = candidates[0]
-    return ("STAGE", best["stage"], float(best["base_confidence"]))
+    return ("STAGE", str(best["stage"]), float(best["base_confidence"]))
 
 
 def route_with_complexity(
     text: str,
     use_semantic: bool = False,
-    use_skill_rerank: bool = True,
-    skills_dir: str = "skills",
+    workdir: str | None = None,
 ) -> dict:
     """
     Extended routing that includes complexity estimation and phase sequence.
@@ -576,14 +534,21 @@ def route_with_complexity(
     Returns dict with:
         trigger_type, phase, confidence, complexity, complexity_confidence, phase_sequence
     """
-    trigger_type, phase, confidence = route(
-        text,
-        use_semantic=use_semantic,
-        use_skill_rerank=use_skill_rerank,
-        skills_dir=skills_dir,
-    )
+    trigger_type, phase, confidence = route(text, use_semantic)
     complexity, complexity_conf = estimate_complexity(text)
-    phase_sequence = get_phase_sequence(complexity)
+    if trigger_type == "FULL_WORKFLOW":
+        complexity = "XL"
+        complexity_conf = 1.0
+    state_exists = bool(workdir and (Path(workdir) / ".workflow_state.json").exists())
+    decision = decide_workflow_profile(
+        phase=phase,
+        trigger_type=trigger_type,
+        complexity=complexity,
+        confidence=confidence,
+        task_text=text,
+        state_exists=state_exists,
+    )
+    phase_sequence = decision["phase_sequence"]
 
     return {
         "trigger_type": trigger_type,
@@ -591,32 +556,54 @@ def route_with_complexity(
         "confidence": confidence,
         "complexity": complexity,
         "complexity_confidence": complexity_conf,
+        "workflow_decision": decision,
+        "intent": decision["intent"],
+        "risk": decision["risk"],
+        "mode": decision["mode"],
+        "should_trigger_workflow": decision["mode"] != "direct",
+        "verification_level": decision["verification_level"],
+        "activation_level": decision["activation_level"],
         "phase_sequence": phase_sequence,
         "total_phases": len(phase_sequence),
     }
 
 
-def format_output(result: tuple[str, str, float], text: str, format: str = 'simple') -> str:
+def format_output(
+    result: tuple[str, str, float] | dict,
+    text: str,
+    format: str = 'simple',
+    workdir: str | None = None,
+) -> str:
     """Format routing output"""
-    trigger_type, stage, confidence = result
+    if isinstance(result, dict):
+        route_result = result
+        trigger_type = str(route_result["trigger_type"])
+        stage = str(route_result["phase"])
+        confidence = float(route_result["confidence"])
+    else:
+        trigger_type, stage, confidence = result
+        route_result = route_with_complexity(text, workdir=workdir)
 
     if format == 'json':
         import json
-        return json.dumps({
-            "input": text,
-            "trigger_type": trigger_type,
-            "stage": stage,
-            "confidence": round(confidence, 3),
-            "should_trigger_workflow": trigger_type in ("FULL_WORKFLOW", "STAGE")
-        }, ensure_ascii=False, indent=2)
+        payload = dict(route_result)
+        payload["input"] = text
+        payload["stage"] = stage
+        payload["confidence"] = round(confidence, 3)
+        payload["should_trigger_workflow"] = payload.get("mode") in {"lightweight", "staged", "full"}
+        return json.dumps(payload, ensure_ascii=False, indent=2)
 
     elif format == 'simple':
         if trigger_type == "DIRECT_ANSWER":
             return f"DIRECT_ANSWER | 闲聊 | NO_WORKFLOW | conf={confidence:.2f}"
         elif trigger_type == "FULL_WORKFLOW":
             return f"FULL_WORKFLOW | 完整流程 | WORKFLOW | conf={confidence:.2f}"
+        elif trigger_type == "RESUME":
+            mode = route_result.get("mode", "direct")
+            return f"RESUME | {mode} | {'WORKFLOW' if mode != 'direct' else 'NO_WORKFLOW'} | conf={confidence:.2f}"
         else:
-            return f"STAGE | {stage} | WORKFLOW | conf={confidence:.2f}"
+            mode = route_result.get("mode", "lightweight")
+            return f"STAGE | {stage} | {mode.upper()} | conf={confidence:.2f}"
 
     else:  # verbose
         lines = [
@@ -625,11 +612,16 @@ def format_output(result: tuple[str, str, float], text: str, format: str = 'simp
             "-" * 50,
             f"触发类型: {trigger_type}",
             f"阶段: {stage}",
+            f"意图: {route_result.get('intent')}",
+            f"模式: {route_result.get('mode')}",
+            f"风险: {route_result.get('risk')}",
+            f"验证级别: {route_result.get('verification_level')}",
             f"置信度: {confidence:.3f}",
-            f"是否触发工作流: {'是' if trigger_type in ('FULL_WORKFLOW', 'STAGE') else '否'}",
+            f"是否触发工作流: {'是' if route_result.get('mode') in {'lightweight', 'staged', 'full'} else '否'}",
             "=" * 50
         ]
         return "\n".join(lines)
+
 
 
 def main():
@@ -639,6 +631,8 @@ def main():
     parser.add_argument("text", nargs="?", help="要路由的文本")
     parser.add_argument("--semantic", action="store_true", help="使用语义路由")
     parser.add_argument("--verbose", "-v", action="store_true")
+    parser.add_argument("--json", action="store_true", help="输出 JSON 决策")
+    parser.add_argument("--workdir", default=".", help="用于检测可恢复状态的工作目录")
     args = parser.parse_args()
 
     if args.text:
@@ -649,24 +643,28 @@ def main():
         print("Router - 路由决策辅助工具")
         print("输入消息进行路由判断 (Ctrl+C 退出)")
         print("-" * 50)
-
         while True:
             try:
                 text = input("\n> ")
                 if not text.strip():
                     continue
-
-                result = route(text)
-                print(format_output(result, text, 'verbose'))
+                result = route_with_complexity(text, args.semantic, workdir=args.workdir)
+                print(format_output(result, text, "verbose", workdir=args.workdir))
             except KeyboardInterrupt:
                 print("\n退出")
                 break
         return 0
 
-    result = route(text)
-    print(format_output(result, text, 'simple'))
+    result = route_with_complexity(text, args.semantic, workdir=args.workdir)
+    if args.json:
+        output_format = "json"
+    elif args.verbose:
+        output_format = "verbose"
+    else:
+        output_format = "simple"
+    print(format_output(result, text, output_format, workdir=args.workdir))
     return 0
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     sys.exit(main())

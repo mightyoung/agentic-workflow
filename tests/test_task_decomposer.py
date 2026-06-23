@@ -10,6 +10,7 @@ Task Decomposer Tests - 任务分解器专项测试
 """
 
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -22,6 +23,7 @@ from task_decomposer import (
     decompose,
     decompose_from_spec,
     extract_user_stories,
+    extract_owned_files,
     generate_tasks_md,
 )
 
@@ -106,6 +108,13 @@ class TestTaskDecomposer(unittest.TestCase):
         """测试空prompt处理"""
         tasks = decompose("")
         self.assertIsInstance(tasks, list)
+
+    def test_extract_owned_files_handles_explicit_paths(self):
+        """Quoted and inline file paths should be extracted without crashing."""
+        files = extract_owned_files('Update "src/api.py", `tests/test_api.py`, and file: docs/plan.md')
+        self.assertIn("src/api.py", files)
+        self.assertIn("tests/test_api.py", files)
+        self.assertIn("docs/plan.md", files)
 
 
 class TestDecomposedTask(unittest.TestCase):
@@ -206,6 +215,55 @@ class TestUserStoryDecomposition(unittest.TestCase):
         self.assertIn("Generated-By: agentic-workflow", md)
         self.assertIn("Source-Spec: .specs/test/spec.md", md)
         self.assertIn("US1-1", md)
+
+    def test_decompose_from_spec_preserves_existing_status_and_progress(self):
+        """Regenerating canonical tasks should keep stable IDs and task progress."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            specs_dir = Path(tmpdir) / ".specs" / "feature-a"
+            specs_dir.mkdir(parents=True, exist_ok=True)
+            spec_path = specs_dir / "spec.md"
+            spec_path.write_text(
+                """
+# Spec: Feature A
+
+## User Stories
+
+### Story 1: User Registration
+**As a** new user
+**I want** register an account
+**So that** I can access the system
+
+**Acceptance Criteria:**
+- [ ] User can submit email and password
+
+## Technical Notes
+- setup dependencies
+- shared model layer
+- docs and readme updates
+""",
+                encoding="utf-8",
+            )
+
+            initial_tasks = decompose_from_spec(tmpdir, "feature-a")
+            task_map = {task.task_id: task for task in initial_tasks}
+            self.assertIn("TASK-SETUP-1", task_map)
+            self.assertIn("TASK-FOUND-1", task_map)
+            self.assertIn("TASK-POLISH-1", task_map)
+            self.assertIn("US1-1", task_map)
+
+            task_map["TASK-SETUP-1"].status = "completed"
+            task_map["TASK-SETUP-1"].progress = 100
+            task_map["US1-1"].status = "in_progress"
+            task_map["US1-1"].progress = 40
+
+            tasks_md = generate_tasks_md(list(task_map.values()), str(spec_path), "session123", "feature-a")
+            (specs_dir / "tasks.md").write_text(tasks_md, encoding="utf-8")
+
+            regenerated = {task.task_id: task for task in decompose_from_spec(tmpdir, "feature-a")}
+            self.assertEqual(regenerated["TASK-SETUP-1"].status, "completed")
+            self.assertEqual(regenerated["TASK-SETUP-1"].progress, 100)
+            self.assertEqual(regenerated["US1-1"].status, "in_progress")
+            self.assertEqual(regenerated["US1-1"].progress, 40)
 
 
 if __name__ == "__main__":

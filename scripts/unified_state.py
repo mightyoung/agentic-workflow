@@ -36,6 +36,10 @@ from state_schema import (
 WORKFLOW_STATE_FILE = ".workflow_state.json"
 TRAJECTORY_DIR = "trajectories"
 ARTIFACT_REGISTRY_FILE = ".artifacts.json"
+THINKING_HANDOFF_CONTRACT_KEY = "thinking_handoff_contract"
+THINKING_HANDOFF_CONTRACT_VERSION = "v1"
+THINKING_METHOD_ORCHESTRATION_KEY = "thinking_method_orchestration"
+THINKING_METHOD_ORCHESTRATION_VERSION = "v1"
 
 
 # ============================================================================
@@ -283,6 +287,273 @@ def save_state(workdir: str, state: WorkflowState) -> Path:
     return path
 
 
+def _normalize_string_list(values: Any) -> list[str]:
+    if not isinstance(values, list):
+        return []
+    normalized: list[str] = []
+    for value in values:
+        text = str(value).strip()
+        if text and text.lower() not in {"unset", "(未设置)", "none", "null"}:
+            normalized.append(text)
+    return normalized
+
+
+def _normalize_thinking_handoff_contract(contract: dict[str, Any] | None) -> dict[str, Any]:
+    contract = dict(contract or {})
+    selector_decision = str(contract.get("selector_decision", "")).strip()
+    selector_reason = str(contract.get("selector_reason", "")).strip()
+    investigation_conclusion = str(contract.get("investigation_conclusion", "")).strip()
+    if selector_decision.lower() in {"", "unset", "(未设置)", "none", "null"}:
+        return {}
+    return {
+        "version": str(contract.get("version") or THINKING_HANDOFF_CONTRACT_VERSION),
+        "selector_decision": selector_decision,
+        "selector_reason": selector_reason,
+        "investigation_conclusion": investigation_conclusion,
+        "verification_signals": _normalize_string_list(contract.get("verification_signals")),
+        "planning_implications": _normalize_string_list(contract.get("planning_implications")),
+        "open_unknowns": _normalize_string_list(contract.get("open_unknowns")),
+    }
+
+
+def build_thinking_handoff_contract(thinking_summary: dict[str, Any] | None) -> dict[str, Any]:
+    """Build the minimal THINKING -> PLANNING handoff contract from THINKING summary."""
+    thinking_summary = dict(thinking_summary or {})
+    selector_decision = str(thinking_summary.get("thinking_mode", "")).strip()
+    if selector_decision.lower() in {"", "unset", "(未设置)", "none", "null"}:
+        return {}
+
+    workflow_label = str(thinking_summary.get("workflow_label", "")).strip()
+    recommendation = str(thinking_summary.get("recommendation", "")).strip()
+    thinking_methods = _normalize_string_list(thinking_summary.get("thinking_methods"))
+    selector_reason = workflow_label or "THINKING workflow selected"
+    if thinking_methods:
+        selector_reason = f"{selector_reason}: {' | '.join(thinking_methods)}"
+
+    verification_signals = _normalize_string_list(thinking_summary.get("research_inputs"))
+    verification_signals.extend(_normalize_string_list(thinking_summary.get("memory_inputs")))
+    verification_signals.extend(_normalize_string_list(thinking_summary.get("contract_inputs")))
+    verification_signals = list(dict.fromkeys(verification_signals))
+
+    planning_implications: list[str] = []
+    if recommendation:
+        planning_implications.append(recommendation)
+    if workflow_label:
+        planning_implications.append(f"Planning should follow {workflow_label}")
+
+    return _normalize_thinking_handoff_contract({
+        "version": THINKING_HANDOFF_CONTRACT_VERSION,
+        "selector_decision": selector_decision,
+        "selector_reason": selector_reason,
+        "investigation_conclusion": recommendation or workflow_label,
+        "verification_signals": verification_signals,
+        "planning_implications": planning_implications,
+        "open_unknowns": [],
+    })
+
+
+def _normalize_orchestration_sequence(values: Any) -> list[dict[str, str]]:
+    if not isinstance(values, list):
+        return []
+    sequence: list[dict[str, str]] = []
+    for item in values:
+        if not isinstance(item, dict):
+            continue
+        step_id = str(item.get("step_id", "")).strip()
+        method = str(item.get("method", "")).strip()
+        objective = str(item.get("objective", "")).strip()
+        if not step_id or not method or not objective:
+            continue
+        sequence.append({
+            "step_id": step_id,
+            "method": method,
+            "objective": objective,
+        })
+    return sequence
+
+
+def _normalize_thinking_method_orchestration(orchestration: dict[str, Any] | None) -> dict[str, Any]:
+    orchestration = dict(orchestration or {})
+    mode = str(orchestration.get("mode", "")).strip()
+    workflow_label = str(orchestration.get("workflow_label", "")).strip()
+    sequence = _normalize_orchestration_sequence(orchestration.get("sequence"))
+    if mode.lower() in {"", "unset", "(未设置)", "none", "null"} or not sequence:
+        return {}
+    return {
+        "version": str(orchestration.get("version") or THINKING_METHOD_ORCHESTRATION_VERSION),
+        "mode": mode,
+        "workflow_label": workflow_label,
+        "sequence": sequence,
+        "planning_focus": _normalize_string_list(orchestration.get("planning_focus")),
+        "verification_focus": _normalize_string_list(orchestration.get("verification_focus")),
+    }
+
+
+def build_thinking_method_orchestration(thinking_summary: dict[str, Any] | None) -> dict[str, Any]:
+    """Build a state-first method orchestration object from THINKING summary."""
+    thinking_summary = dict(thinking_summary or {})
+    mode = str(thinking_summary.get("thinking_mode", "")).strip()
+    workflow_label = str(thinking_summary.get("workflow_label", "")).strip()
+    if mode.lower() in {"", "unset", "(未设置)", "none", "null"}:
+        return {}
+
+    if mode == "investigation_first":
+        sequence = [
+            {"step_id": "S1", "method": "调查研究", "objective": "先收集第一手事实与约束"},
+            {"step_id": "S2", "method": "矛盾分析", "objective": "识别主要矛盾与次要矛盾"},
+            {"step_id": "S3", "method": "群众路线", "objective": "汇总多源事实并收束成规划切口"},
+            {"step_id": "S4", "method": "持久战略", "objective": "判断阶段并决定分阶段推进方式"},
+        ]
+        planning_focus = ["事实优先", "先定最小可验证切片", "避免过早扩张任务范围"]
+        verification_focus = ["事实来源完整", "主要矛盾已命名", "首个切片可验证"]
+    elif mode == "mass_line_iteration":
+        sequence = [
+            {"step_id": "S1", "method": "群众路线", "objective": "汇总反馈与已有实践结果"},
+            {"step_id": "S2", "method": "矛盾分析", "objective": "识别收益与新问题成本的主矛盾"},
+            {"step_id": "S3", "method": "实践认知", "objective": "把改进点收束为可实验的任务"},
+            {"step_id": "S4", "method": "批评自我批评", "objective": "剔除无效复杂度并准备下一轮验证"},
+        ]
+        planning_focus = ["反馈收束", "控制改动面", "先验证单一改进点"]
+        verification_focus = ["反馈来源覆盖", "改进点单一清晰", "回归成本可控"]
+    else:
+        sequence = [
+            {"step_id": "S1", "method": "调查研究", "objective": "先复现与确认关键现象"},
+            {"step_id": "S2", "method": "矛盾分析", "objective": "隔离现象与根因的主要矛盾"},
+            {"step_id": "S3", "method": "集中力量", "objective": "围绕单点根因组织最小突破"},
+            {"step_id": "S4", "method": "实践认知", "objective": "通过最小验证动作确认判断"},
+            {"step_id": "S5", "method": "批评自我批评", "objective": "删除错误假设并收缩后续执行面"},
+        ]
+        planning_focus = ["根因优先", "单点突破", "避免并行扩大修改面"]
+        verification_focus = ["可复现样本存在", "单点假说可验证", "失败可快速回退"]
+
+    return _normalize_thinking_method_orchestration({
+        "version": THINKING_METHOD_ORCHESTRATION_VERSION,
+        "mode": mode,
+        "workflow_label": workflow_label,
+        "sequence": sequence,
+        "planning_focus": planning_focus,
+        "verification_focus": verification_focus,
+    })
+
+
+def get_thinking_handoff_contract(workdir: str, state: WorkflowState | None = None) -> dict[str, Any]:
+    """Read THINKING -> PLANNING handoff contract from canonical workflow state only."""
+    if state is None:
+        state = load_state(workdir)
+    if state is None or not isinstance(state.metadata, dict):
+        return {}
+    raw_contract = state.metadata.get(THINKING_HANDOFF_CONTRACT_KEY)
+    if not isinstance(raw_contract, dict):
+        return {}
+    return _normalize_thinking_handoff_contract(raw_contract)
+
+
+def get_thinking_method_orchestration(workdir: str, state: WorkflowState | None = None) -> dict[str, Any]:
+    """Read THINKING method orchestration from canonical workflow state only."""
+    if state is None:
+        state = load_state(workdir)
+    if state is None or not isinstance(state.metadata, dict):
+        return {}
+    raw_orchestration = state.metadata.get(THINKING_METHOD_ORCHESTRATION_KEY)
+    if not isinstance(raw_orchestration, dict):
+        return {}
+    return _normalize_thinking_method_orchestration(raw_orchestration)
+
+
+def update_thinking_handoff_contract(
+    workdir: str,
+    contract: dict[str, Any] | None,
+    state: WorkflowState | None = None,
+    save: bool = True,
+) -> dict[str, Any]:
+    """Persist THINKING -> PLANNING handoff contract to workflow state and artifact registry."""
+    normalized = _normalize_thinking_handoff_contract(contract)
+    if state is None:
+        state = load_state(workdir)
+    if state is None or not normalized:
+        return {}
+
+    if state.metadata is None:
+        state.metadata = {}
+    state.metadata[THINKING_HANDOFF_CONTRACT_KEY] = normalized
+
+    session_id = state.session_id or "unknown"
+    artifact_path = Path(workdir) / f"thinking_handoff_contract_{session_id}.json"
+    safe_write_json_locked(artifact_path, normalized)
+
+    existing = [
+        artifact
+        for artifact in get_artifacts(workdir, artifact_type=ArtifactType.SUMMARY, phase="THINKING")
+        if isinstance(artifact, dict)
+        and artifact.get("path") == str(artifact_path)
+        and isinstance(artifact.get("metadata"), dict)
+        and artifact.get("metadata", {}).get("contract_name") == THINKING_HANDOFF_CONTRACT_KEY
+    ]
+    if not existing:
+        register_artifact(
+            workdir,
+            ArtifactType.SUMMARY,
+            str(artifact_path),
+            "THINKING",
+            "system",
+            metadata={
+                "contract_name": THINKING_HANDOFF_CONTRACT_KEY,
+                "version": THINKING_HANDOFF_CONTRACT_VERSION,
+            },
+        )
+
+    if save:
+        save_state(workdir, state)
+    return normalized
+
+
+def update_thinking_method_orchestration(
+    workdir: str,
+    orchestration: dict[str, Any] | None,
+    state: WorkflowState | None = None,
+    save: bool = True,
+) -> dict[str, Any]:
+    """Persist THINKING method orchestration to workflow state and artifact registry."""
+    normalized = _normalize_thinking_method_orchestration(orchestration)
+    if state is None:
+        state = load_state(workdir)
+    if state is None or not normalized:
+        return {}
+
+    if state.metadata is None:
+        state.metadata = {}
+    state.metadata[THINKING_METHOD_ORCHESTRATION_KEY] = normalized
+
+    session_id = state.session_id or "unknown"
+    artifact_path = Path(workdir) / f"thinking_method_orchestration_{session_id}.json"
+    safe_write_json_locked(artifact_path, normalized)
+
+    existing = [
+        artifact
+        for artifact in get_artifacts(workdir, artifact_type=ArtifactType.SUMMARY, phase="THINKING")
+        if isinstance(artifact, dict)
+        and artifact.get("path") == str(artifact_path)
+        and isinstance(artifact.get("metadata"), dict)
+        and artifact.get("metadata", {}).get("orchestration_name") == THINKING_METHOD_ORCHESTRATION_KEY
+    ]
+    if not existing:
+        register_artifact(
+            workdir,
+            ArtifactType.SUMMARY,
+            str(artifact_path),
+            "THINKING",
+            "system",
+            metadata={
+                "orchestration_name": THINKING_METHOD_ORCHESTRATION_KEY,
+                "version": THINKING_METHOD_ORCHESTRATION_VERSION,
+            },
+        )
+
+    if save:
+        save_state(workdir, state)
+    return normalized
+
+
 def validate_workflow_state(workdir: str = ".") -> tuple[bool, list[str]]:
     """
     验证状态文件
@@ -311,6 +582,7 @@ def get_runtime_profile_summary(state: WorkflowState | None) -> dict[str, Any]:
         "use_skill": runtime_profile.get("use_skill") if runtime_profile else None,
         "skill_activation_level": runtime_profile.get("skill_activation_level") if runtime_profile else None,
         "tokens_expected": runtime_profile.get("tokens_expected") if runtime_profile else None,
+        "reference_selectors": runtime_profile.get("reference_selectors") if runtime_profile else [],
         "profile_source": runtime_profile.get("profile_source") if runtime_profile else None,
         "complexity": state.metadata.get("complexity") if state and state.metadata else None,
         "complexity_confidence": state.metadata.get("complexity_confidence") if state and state.metadata else None,
@@ -362,15 +634,6 @@ def _build_research_summary_from_state(workdir: str, state: WorkflowState | None
         }
         return _enrich_research_summary(summary)
 
-    if state is None:
-        state = load_state(workdir)
-    if state is None:
-        return {}
-
-    current_phase = state.phase.get("current") if state.phase else "IDLE"
-    if current_phase in {"COMPLETE", "failed", "aborted", "IDLE"} or not state.task:
-        return {}
-
     try:
         from findings_paths import findings_latest_path
 
@@ -382,7 +645,7 @@ def _build_research_summary_from_state(workdir: str, state: WorkflowState | None
                 "research_found": True,
                 "research_source": "findings_latest",
                 "research_path": str(findings_path),
-                "key_terms": state.task.title if state.task else "",
+                "key_terms": state.task.title if state and state.task else "",
                 "search_engine": None,
                 "sources_count": 0,
                 "used_real_search": not degraded_mode,
@@ -392,6 +655,15 @@ def _build_research_summary_from_state(workdir: str, state: WorkflowState | None
                 "evidence_status": "degraded" if degraded_mode else "verified",
             })
     except Exception:
+        return {}
+
+    if state is None:
+        state = load_state(workdir)
+    if state is None:
+        return {}
+
+    current_phase = state.phase.get("current") if state.phase else "IDLE"
+    if current_phase in {"COMPLETE", "failed", "aborted", "IDLE"} or not state.task:
         return {}
 
     return {}
@@ -447,6 +719,15 @@ def _enrich_research_summary(summary: dict[str, Any] | None) -> dict[str, Any]:
 
     coverage_scope = "broad" if used_real_search and sources_count >= 3 else "normal" if sources_count >= 1 else "narrow"
     freshness = "current" if evidence_status == "verified" else "stale" if evidence_status == "degraded" else "unknown"
+    assumptions_logged = bool(enriched.get("assumptions_logged", False))
+    research_path = str(enriched.get("research_path") or "").strip()
+    if research_path and Path(research_path).exists():
+        try:
+            research_content = Path(research_path).read_text(encoding="utf-8", errors="ignore")
+            lowered = research_content.lower()
+            assumptions_logged = assumptions_logged or "## 假设清单" in research_content or "## assumption" in lowered
+        except OSError:
+            pass
 
     enriched.update(
         {
@@ -455,6 +736,7 @@ def _enrich_research_summary(summary: dict[str, Any] | None) -> dict[str, Any]:
             "source_types": list(dict.fromkeys([str(item) for item in source_types if str(item).strip()])),
             "coverage_scope": coverage_scope,
             "freshness": freshness,
+            "assumptions_logged": assumptions_logged,
         }
     )
     return enriched
@@ -781,6 +1063,7 @@ def get_review_summary(workdir: str, state: WorkflowState | None = None) -> dict
     contract_files_count_str = _extract(r"^\s*-\s*Contract files count:\s*(\d+)$")
     reviewed_targets_count_str = _extract(r"^\s*-\s*Reviewed targets count:\s*(\d+)$")
     matched_contract_files_count_str = _extract(r"^\s*-\s*Matched contract files:\s*(\d+)$")
+    karpathy_lens_present = "## Karpathy Review Lens" in content
     degraded_mode = "Degraded Mode" in content or "degraded mode" in content.lower()
     if review_status == "reviewed" and files_reviewed <= 0 and "template-based fallback" in content.lower():
         degraded_mode = True
@@ -800,6 +1083,7 @@ def get_review_summary(workdir: str, state: WorkflowState | None = None) -> dict
         "contract_files_count": int(contract_files_count_str) if contract_files_count_str and contract_files_count_str.isdigit() else 0,
         "reviewed_targets_count": int(reviewed_targets_count_str) if reviewed_targets_count_str and reviewed_targets_count_str.isdigit() else 0,
         "matched_contract_files_count": int(matched_contract_files_count_str) if matched_contract_files_count_str and matched_contract_files_count_str.isdigit() else 0,
+        "karpathy_lens_present": karpathy_lens_present,
     }
 
 
@@ -841,6 +1125,7 @@ def _build_review_state_fallback(state: WorkflowState | None) -> dict[str, Any]:
         "contract_files_count": 0,
         "reviewed_targets_count": reviewed_files,
         "matched_contract_files_count": 0,
+        "karpathy_lens_present": False,
     }
 
 
@@ -983,6 +1268,7 @@ def compare_state_sidecar_consistency(workdir: str = ".", state: WorkflowState |
         "source_types",
         "coverage_scope",
         "freshness",
+        "assumptions_logged",
     ]
     thinking_fields = [
         "workflow_label",
@@ -1014,6 +1300,7 @@ def compare_state_sidecar_consistency(workdir: str = ".", state: WorkflowState |
         "contract_files_count",
         "reviewed_targets_count",
         "matched_contract_files_count",
+        "karpathy_lens_present",
     ]
     debug_fields = [
         "debug_found",
@@ -1321,6 +1608,8 @@ def get_state_snapshot(workdir: str = ".") -> dict[str, Any]:
             "planning_summary": get_planning_summary(workdir, None),
             "research_summary": get_research_summary(workdir, None),
             "thinking_summary": get_thinking_summary(workdir, None),
+            "thinking_handoff_contract": {},
+            "thinking_method_orchestration": {},
             "review_summary": get_review_summary(workdir, None),
             "debug_summary": get_debug_summary(workdir, None),
             "failure_event_summary": get_failure_event_summary(None),
@@ -1341,6 +1630,8 @@ def get_state_snapshot(workdir: str = ".") -> dict[str, Any]:
         "planning_summary": get_planning_summary(workdir, state),
         "research_summary": get_research_summary(workdir, state),
         "thinking_summary": get_thinking_summary(workdir, state),
+        "thinking_handoff_contract": get_thinking_handoff_contract(workdir, state),
+        "thinking_method_orchestration": get_thinking_method_orchestration(workdir, state),
         "review_summary": get_review_summary(workdir, state),
         "debug_summary": get_debug_summary(workdir, state),
         "failure_event_summary": get_failure_event_summary(state),

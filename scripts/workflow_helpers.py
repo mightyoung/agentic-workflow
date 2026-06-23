@@ -34,6 +34,7 @@ from unified_state import (
     ArtifactType,
     _load_artifact_registry,
     get_review_summary,
+    get_thinking_method_orchestration,
     load_state,
     register_artifact,
 )
@@ -110,6 +111,8 @@ def _run_review_gate_if_applicable(
         return False, f"review contract alignment is {contract_alignment or 'unset'}"
     if not review_summary.get("verdict"):
         return False, "review verdict missing"
+    if not review_summary.get("karpathy_lens_present", False):
+        return False, "review karpathy lens missing"
     return True, "review gate passed"
 
 
@@ -384,6 +387,53 @@ def _create_spec_artifacts(task_name: str, task_description: str, workdir: str, 
     spec_path = None
     plan_path = None
     tasks_path = None
+    orchestration = get_thinking_method_orchestration(workdir, load_state(workdir))
+
+    orchestration_spec_section = ""
+    orchestration_plan_section = ""
+    if orchestration:
+        sequence_lines = "\n".join(
+            f"- {step.get('step_id')}: {step.get('method')} -> {step.get('objective')}"
+            for step in orchestration.get("sequence", [])
+        )
+        planning_focus_lines = "\n".join(
+            f"- {item}" for item in orchestration.get("planning_focus", [])
+        ) or "- (none)"
+        verification_focus_lines = "\n".join(
+            f"- {item}" for item in orchestration.get("verification_focus", [])
+        ) or "- (none)"
+        orchestration_spec_section = f"""
+
+## Thinking Method Orchestration
+
+- **Mode:** {orchestration.get('mode', 'unset')}
+- **Workflow Label:** {orchestration.get('workflow_label', 'unset')}
+
+### Sequence
+{sequence_lines}
+
+### Planning Focus
+{planning_focus_lines}
+
+### Verification Focus
+{verification_focus_lines}
+"""
+        orchestration_plan_section = f"""
+
+## Thinking Method Orchestration
+
+- **Mode:** {orchestration.get('mode', 'unset')}
+- **Workflow Label:** {orchestration.get('workflow_label', 'unset')}
+
+### Orchestration Sequence
+{sequence_lines}
+
+### Planning Focus
+{planning_focus_lines}
+
+### Verification Focus
+{verification_focus_lines}
+"""
 
     # Create spec.md from template if available
     template_dir = Path(workdir) / "scripts" / "templates"
@@ -393,6 +443,8 @@ def _create_spec_artifacts(task_name: str, task_description: str, workdir: str, 
         content = content.replace("{{TASK_NAME}}", task_name)
         content = content.replace("{{SESSION_ID}}", session_id)
         content = content.replace("{{TIMESTAMP}}", datetime.now().isoformat())
+        if orchestration_spec_section:
+            content += orchestration_spec_section
         spec_path = specs_dir / "spec.md"
         safe_write_text_locked(spec_path, content)
     else:
@@ -422,6 +474,7 @@ def _create_spec_artifacts(task_name: str, task_description: str, workdir: str, 
 
 - **Tech Stack:** [e.g., Python 3.11+]
 - **Performance:** [e.g., <100ms latency]
+{orchestration_spec_section}
 """
         safe_write_text_locked(spec_path, content)
 
@@ -433,6 +486,8 @@ def _create_spec_artifacts(task_name: str, task_description: str, workdir: str, 
         content = content.replace("{{SESSION_ID}}", session_id)
         content = content.replace("{{FEATURE_ID}}", feature_id)
         content = content.replace("{{TIMESTAMP}}", datetime.now().isoformat())
+        if orchestration_plan_section:
+            content += orchestration_plan_section
         plan_path = specs_dir / "plan.md"
         safe_write_text_locked(plan_path, content)
     else:
@@ -488,6 +543,7 @@ def _create_spec_artifacts(task_name: str, task_description: str, workdir: str, 
 ---
 
 *This plan is generated from spec.md and drives task decomposition.*
+{orchestration_plan_section}
 """
         safe_write_text_locked(plan_path, content)
 

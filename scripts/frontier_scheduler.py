@@ -21,6 +21,37 @@ from pathlib import Path
 from typing import Any
 
 
+STATUS_ALIASES = {
+    "todo": "backlog",
+    "pending": "backlog",
+    "not_started": "backlog",
+    "in progress": "in_progress",
+    "in-progress": "in_progress",
+    "doing": "in_progress",
+    "done": "completed",
+    "complete": "completed",
+    "finished": "completed",
+}
+
+
+def _normalize_task_status(status: Any, *, done: bool = False) -> str:
+    """Normalize task status strings so planning/frontier logic stays stable."""
+    if done:
+        return "completed"
+
+    raw = str(status or "backlog").strip()
+    if not raw:
+        return "backlog"
+    canonical = STATUS_ALIASES.get(raw.lower(), raw.lower())
+    if canonical in {"backlog", "in_progress", "completed", "blocked"}:
+        return canonical
+    return "backlog"
+
+
+def _split_task_field_values(raw_value: str) -> list[str]:
+    return [item.strip().strip("`") for item in raw_value.split(",") if item.strip()]
+
+
 def parse_task_plan(workdir: str = ".") -> list[dict[str, Any]]:
     """
     解析 task_plan.md 为结构化任务列表
@@ -71,55 +102,44 @@ def parse_task_plan(workdir: str = ".") -> list[dict[str, Any]]:
             value = field_match.group("value")
             # Only set status if checkbox and status disagree, prefer checkbox
             if key == "status" and not current_task.get("done"):
-                current_task[key] = value
+                current_task[key] = _normalize_task_status(value)
             elif key == "dependencies":
-                current_task[key] = [d.strip() for d in value.split(",") if d.strip()]
+                current_task[key] = _split_task_field_values(value)
             elif key == "owned_files":
-                current_task[key] = [f.strip() for f in value.split(",") if f.strip()]
+                current_task[key] = _split_task_field_values(value)
             elif key != "status":  # Skip status if from checkbox
                 current_task[key] = value
 
     return tasks
 
 
-def parse_tasks_md(workdir: str = ".") -> list[dict[str, Any]]:
-    """
-    Parse tasks.md (spec-kit style) from .specs/<feature_id>/tasks.md.
-
-    Returns structured tasks with owned_files, dependencies, and verification.
-
-    Supports the format:
-    - [ ] **TASK-US1-1:** Title [P]
-      - **Files:** `file1.py`, `file2.py`
-      - **Verification:** `[P]` pytest tests/ -v
-      - **Blocked-By:** TASK-US1-2
-    """
-    # Find the most recent .specs/<feature_id>/tasks.md
+def _iter_canonical_tasks_paths(workdir: str = ".") -> list[Path]:
     specs_dir = Path(workdir) / ".specs"
     if not specs_dir.exists():
         return []
 
-    # Get the most recent feature directory
-    feature_dirs = sorted(specs_dir.glob("*/"), key=lambda p: p.stat().st_mtime, reverse=True)
-    tasks_path = None
-    for feature_dir in feature_dirs:
-        tp = feature_dir / "tasks.md"
-        if tp.exists():
-            tasks_path = tp
-            break
+    return sorted(
+        (path for path in specs_dir.glob("*/tasks.md") if path.is_file()),
+        key=lambda path: (path.stat().st_mtime, str(path)),
+        reverse=True,
+    )
 
-    if not tasks_path or not tasks_path.exists():
-        return []
 
+def _parse_tasks_file(tasks_path: Path) -> list[dict[str, Any]]:
+    """Parse a canonical tasks.md file into structured task dictionaries."""
     tasks: list[dict[str, Any]] = []
     current_section = None
 
     # Patterns for parsing
-    task_pattern = re.compile(r"^- \[(?P<done>[ xX])\] \*\*(?P<id>[^:]+):\*\* (?P<title>.+?)(?:\s+\[P\])?$")
+    task_pattern = re.compile(
+        r"^- \[(?P<done>[ xX])\] \*\*(?P<id>[^:]+):\*\* (?P<title>.+?)(?:\s+\[(?P<priority>P\d|P)\])?$"
+    )
     file_pattern = re.compile(r"\*\*Files:\*\*\s*`?([^`]+)`?")
     verification_pattern = re.compile(r"\*\*Verification:\*\*\s*(?:\[P\]\s*)?([^\n]+)")
     blocked_by_pattern = re.compile(r"\*\*Blocked-By:\*\*\s*([^\n]+)")
+    priority_pattern = re.compile(r"\*\*Priority:\*\*\s*(P\d)")
     status_pattern = re.compile(r"\*\*Status:\*\*\s*([^\n]+)")
+    progress_pattern = re.compile(r"\*\*Progress:\*\*\s*(\d+)")
     section_pattern = re.compile(r"^## (.+)$")
 
     current_task: dict[str, Any] | None = None
@@ -144,8 +164,10 @@ def parse_tasks_md(workdir: str = ".") -> list[dict[str, Any]]:
             is_done = task_match.group("done").lower() == "x"
 
             # Determine priority from section or task ID
-            priority = "P1"
-            if current_section in ("Setup", "Foundational"):
+            priority = task_match.group("priority") or "P1"
+            if priority == "P":
+                priority = "P1"
+            if current_section in ("Setup", "Foundational", "Planning") and task_match.group("priority") is None:
                 priority = "P0"
             elif current_section == "Polish":
                 priority = "P2"
@@ -153,11 +175,13 @@ def parse_tasks_md(workdir: str = ".") -> list[dict[str, Any]]:
             current_task = {
                 "id": task_id,
                 "title": title,
-                "status": "completed" if is_done else "backlog",
+                "done": is_done,
+                "status": _normalize_task_status("completed" if is_done else "backlog", done=is_done),
                 "priority": priority,
                 "owned_files": [],
                 "dependencies": [],
                 "verification": "",
+                "progress": 100 if is_done else 0,
                 "section": current_section,
             }
             continue
@@ -167,7 +191,7 @@ def parse_tasks_md(workdir: str = ".") -> list[dict[str, Any]]:
             file_match = file_pattern.search(line)
             if file_match:
                 files_str = file_match.group(1)
-                current_task["owned_files"] = [f.strip() for f in files_str.split(",")]
+                current_task["owned_files"] = _split_task_field_values(files_str)
 
             verification_match = verification_pattern.search(line)
             if verification_match:
@@ -176,16 +200,45 @@ def parse_tasks_md(workdir: str = ".") -> list[dict[str, Any]]:
             blocked_match = blocked_by_pattern.search(line)
             if blocked_match:
                 deps_str = blocked_match.group(1).strip()
-                current_task["dependencies"] = [d.strip() for d in deps_str.split(",")]
+                current_task["dependencies"] = _split_task_field_values(deps_str)
+
+            priority_match = priority_pattern.search(line)
+            if priority_match:
+                current_task["priority"] = priority_match.group(1).strip()
 
             status_match = status_pattern.search(line)
             if status_match:
-                current_task["status"] = status_match.group(1).strip()
+                current_task["status"] = _normalize_task_status(
+                    status_match.group(1).strip(),
+                    done=bool(current_task.get("done")),
+                )
+
+            progress_match = progress_pattern.search(line)
+            if progress_match:
+                current_task["progress"] = max(0, min(int(progress_match.group(1)), 100))
 
     if current_task:
         tasks.append(current_task)
 
     return tasks
+
+
+def parse_tasks_md(workdir: str = ".") -> list[dict[str, Any]]:
+    """
+    Parse tasks.md (spec-kit style) from .specs/<feature_id>/tasks.md.
+
+    Returns structured tasks with owned_files, dependencies, and verification.
+
+    Supports the format:
+    - [ ] **TASK-US1-1:** Title [P]
+      - **Files:** `file1.py`, `file2.py`
+      - **Verification:** `[P]` pytest tests/ -v
+      - **Blocked-By:** TASK-US1-2
+    """
+    tasks_paths = _iter_canonical_tasks_paths(workdir)
+    if not tasks_paths:
+        return []
+    return _parse_tasks_file(tasks_paths[0])
 
 
 def load_planning_tasks(workdir: str = ".") -> tuple[list[dict[str, Any]], str]:
@@ -208,16 +261,8 @@ def load_planning_tasks(workdir: str = ".") -> tuple[list[dict[str, Any]], str]:
 
 def _find_canonical_tasks_path(workdir: str = ".") -> Path | None:
     """Find the most recent canonical tasks.md file under .specs/."""
-    specs_dir = Path(workdir) / ".specs"
-    if not specs_dir.exists():
-        return None
-
-    feature_dirs = sorted(specs_dir.glob("*/"), key=lambda p: p.stat().st_mtime, reverse=True)
-    for feature_dir in feature_dirs:
-        tasks_path = feature_dir / "tasks.md"
-        if tasks_path.exists():
-            return tasks_path
-    return None
+    tasks_paths = _iter_canonical_tasks_paths(workdir)
+    return tasks_paths[0] if tasks_paths else None
 
 
 def next_plan_tasks(workdir: str = ".", limit: int = 3) -> list[dict[str, Any]]:
@@ -232,11 +277,16 @@ def next_plan_tasks(workdir: str = ".", limit: int = 3) -> list[dict[str, Any]]:
     priority_order = {"P0": 0, "P1": 1, "P2": 2, "P3": 3, None: 9}
     # Prefer tasks.md (spec-kit style) over task_plan.md when available
     all_tasks, _source = load_planning_tasks(workdir)
-    completed_ids = {t["id"] for t in all_tasks if t.get("status") == "completed"}
+    completed_ids = {
+        t["id"]
+        for t in all_tasks
+        if _normalize_task_status(t.get("status"), done=bool(t.get("done"))) == "completed"
+    }
 
     candidates = []
     for task in all_tasks:
-        if task.get("status") in ("completed", "in_progress", "blocked"):
+        task_status = _normalize_task_status(task.get("status"), done=bool(task.get("done")))
+        if task_status in ("completed", "in_progress", "blocked"):
             continue
 
         # 检查依赖是否都满足
@@ -286,13 +336,22 @@ def compute_frontier(workdir: str = ".") -> dict[str, Any]:
             "plan_source": "none",
         }
 
-    completed_ids = {t["id"] for t in all_tasks if t.get("status") == "completed"}
-    backlog_tasks = [t for t in all_tasks if t.get("status") == "backlog"]
+    completed_ids = {
+        t["id"]
+        for t in all_tasks
+        if _normalize_task_status(t.get("status"), done=bool(t.get("done"))) == "completed"
+    }
 
     # Partition into frontier (ready) vs blocked
     frontier_tasks = []
     blocked_tasks = []
-    for task in backlog_tasks:
+    for task in all_tasks:
+        task_status = _normalize_task_status(task.get("status"), done=bool(task.get("done")))
+        if task_status == "blocked":
+            blocked_tasks.append(task)
+            continue
+        if task_status != "backlog":
+            continue
         deps = task.get("dependencies", [])
         if deps and not all(d in completed_ids for d in deps):
             blocked_tasks.append(task)

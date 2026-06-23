@@ -13,6 +13,7 @@ temp/
 .research/
 .reviews/
 .memory_index.jsonl
+.memory_index.jsonl.lock
 .memory_causal_index.json
 .memory_entity_index.json
 MEMORY.md
@@ -38,6 +39,12 @@ memory/
 .worktree_tracker.json
 .heartbeat_state.json
 .proactivity/
+.contract.json
+phase_contract.md
+.specs/
+trajectories/
+*.json.lock
+*.md.lock
 
 # Task plans and findings
 task_plan*.md
@@ -99,3 +106,4 @@ tests/complex_comparison_results/
 .observations.jsonl
 .workflow_state.json
 tests/skill_comparison_*.md
+.omx/

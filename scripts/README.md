@@ -38,6 +38,15 @@ Review 产物现在统一落在 `.reviews/review/` 目录：
 ### 🔬 实验版 (未纳入主线)
 
 - `middleware.py`: 中间件链 helper（意图/复杂度/skill 注入）
+- `experiment_schema.py`: 跨模型 paired evaluation 的任务/manifest/result 数据结构
+- `experiment_providers.py`: 实验用模型规范化与 provider 元数据解析
+- `experiment_runner.py`: 生成 paired manifests 并聚合 run result JSON
+- `experiment_batch.py`: 按 model/condition/task/seed 批量执行 manifests 并收集原始响应工件
+- `experiment_execution.py`: 生成 provider 请求预览、执行真实请求并规约原始响应
+- `experiment_agent_runtime.py`: 为外部 agent CLI 准备隔离 workspace，并在 `AW-on` 条件下注入 workflow runtime 初始化
+- `experiment_validation.py`: 执行 task validation rules 并产出结构化 run result
+- `experiment_paper_report.py`: 把结构化 run result 汇总为论文主表、任务族表、failure taxonomy 和 availability 表
+- `experiment_study_plan.py`: 根据模型矩阵和任务集生成主实验 runbook、分片批次和论文表格骨架
 - `experimental/`: archived design references only
 
 说明：

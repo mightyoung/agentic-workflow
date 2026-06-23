@@ -516,15 +516,30 @@ class MiddlewareChain:
             response = Response(request=request)
 
         start_time = time.time()
+        canonical_fields = (
+            "intent",
+            "phase",
+            "complexity",
+            "use_skill",
+            "skill_policy",
+            "skill_activation_level",
+            "skill_context",
+            "tokens_expected",
+        )
+        quarantined_modifications = request.metadata.setdefault("middleware_modifications", {})
 
         for middleware in self.middlewares:
             try:
+                before = {field: getattr(request, field) for field in canonical_fields}
                 result = middleware.process(request, response)
 
-                # 应用请求修改
+                # Middleware is a compatibility signal source only. Keep its suggested
+                # values as diagnostics, but do not let it override canonical routing.
                 if result.request_modifications:
-                    for key, value in result.request_modifications.items():
-                        setattr(request, key, value)
+                    quarantined_modifications[middleware.name] = result.request_modifications
+
+                for field, value in before.items():
+                    setattr(request, field, value)
 
                 # 如果中断链,停止执行
                 if not result.continue_chain:

@@ -235,6 +235,7 @@ def ensure_session_state_exists(path: str = DEFAULT_SESSION_STATE) -> bool:
 - **use_skill**: (未设置)
 - **skill_activation_level**: (未设置)
 - **tokens_expected**: (未设置)
+- **reference_selectors**: (未设置)
 - **profile_source**: (未设置)
 - **complexity**: (未设置)
 - **complexity_confidence**: (未设置)
@@ -295,6 +296,7 @@ def ensure_session_state_exists(path: str = DEFAULT_SESSION_STATE) -> bool:
 - **skill_policy**: (未设置)
 - **use_skill**: (未设置)
 - **skill_activation_level**: (未设置)
+- **reference_selectors**: (未设置)
 - **complexity**: (未设置)
 - **complexity_confidence**: (未设置)
 - **planning_planning_mode**: (未设置)
@@ -563,7 +565,8 @@ def update_runtime_profile(
     use_skill: bool,
     skill_activation_level: int,
     tokens_expected: int,
-    profile_source: str,
+    reference_selectors: list[str] | None = None,
+    profile_source: str = "router",
     complexity: str | None = None,
     complexity_confidence: float | None = None,
 ) -> bool:
@@ -580,12 +583,13 @@ def update_runtime_profile(
         f"- **use_skill**: {str(use_skill)}\n"
         f"- **skill_activation_level**: {skill_activation_level}\n"
         f"- **tokens_expected**: {tokens_expected}\n"
+        f"- **reference_selectors**: {' | '.join(reference_selectors or []) if reference_selectors else '(未设置)'}\n"
         f"- **profile_source**: {profile_source}\n"
         f"- **complexity**: {complexity if complexity is not None else '(未设置)'}\n"
         f"- **complexity_confidence**: {complexity_confidence if complexity_confidence is not None else '(未设置)'}\n"
     )
 
-    pattern = r"## Skill 策略\n(?:- \*\*skill_policy\*\*: .*\n- \*\*use_skill\*\*: .*\n- \*\*skill_activation_level\*\*: .*\n- \*\*tokens_expected\*\*: .*\n- \*\*profile_source\*\*: .*\n- \*\*complexity\*\*: .*\n- \*\*complexity_confidence\*\*: .*\n)?"
+    pattern = r"## Skill 策略\n(?:- \*\*skill_policy\*\*: .*\n- \*\*use_skill\*\*: .*\n- \*\*skill_activation_level\*\*: .*\n- \*\*tokens_expected\*\*: .*\n- \*\*reference_selectors\*\*: .*\n- \*\*profile_source\*\*: .*\n- \*\*complexity\*\*: .*\n- \*\*complexity_confidence\*\*: .*\n)?"
     if re.search(pattern, content):
         content = re.sub(pattern, section, content, count=1)
     else:
@@ -632,7 +636,7 @@ def update_planning_summary(
     if re.search(pattern, content):
         content = re.sub(pattern, section, content, count=1)
     else:
-        insert_after = r"(\## Skill 策略\n(?:- \*\*skill_policy\*\*: .*\n- \*\*use_skill\*\*: .*\n- \*\*skill_activation_level\*\*: .*\n- \*\*tokens_expected\*\*: .*\n- \*\*profile_source\*\*: .*\n)?)"
+        insert_after = r"(\## Skill 策略\n(?:- \*\*skill_policy\*\*: .*\n- \*\*use_skill\*\*: .*\n- \*\*skill_activation_level\*\*: .*\n- \*\*tokens_expected\*\*: .*\n- \*\*reference_selectors\*\*: .*\n- \*\*profile_source\*\*: .*\n)?)"
         if re.search(insert_after, content):
             content = re.sub(insert_after, r"\1\n" + section + "\n", content, count=1)
         else:
@@ -714,6 +718,7 @@ def get_runtime_profile(path: str) -> dict[str, Any]:
         r"- \*\*use_skill\*\*: (.*)\n"
         r"- \*\*skill_activation_level\*\*: (.*)\n"
         r"- \*\*tokens_expected\*\*: (.*)\n"
+        r"- \*\*reference_selectors\*\*: (.*)\n"
         r"- \*\*profile_source\*\*: (.*)\n"
         r"- \*\*complexity\*\*: (.*)\n"
         r"- \*\*complexity_confidence\*\*: (.*)\n)?"
@@ -723,7 +728,7 @@ def get_runtime_profile(path: str) -> dict[str, Any]:
         return {}
 
     groups = match.groups()
-    if not groups or len(groups) < 7 or groups[0] is None:
+    if not groups or len(groups) < 8 or groups[0] is None:
         return {}
 
     def _as_int(value: str | None) -> int | None:
@@ -751,9 +756,10 @@ def get_runtime_profile(path: str) -> dict[str, Any]:
         "use_skill": _as_bool(groups[1]),
         "skill_activation_level": _as_int(groups[2]),
         "tokens_expected": _as_int(groups[3]),
-        "profile_source": str(groups[4]).strip(),
-        "complexity": str(groups[5]).strip(),
-        "complexity_confidence": _as_float(groups[6]),
+        "reference_selectors": [item.strip() for item in str(groups[4]).split("|") if item.strip() and item.strip() != "(未设置)"],
+        "profile_source": str(groups[5]).strip(),
+        "complexity": str(groups[6]).strip(),
+        "complexity_confidence": _as_float(groups[7]),
     }
 
 
@@ -902,7 +908,8 @@ def get_review_summary(path: str) -> dict[str, Any]:
         r"(?:- \*\*contract_alignment\*\*: (.*)\n"
         r"- \*\*contract_files_count\*\*: (\d+)\n"
         r"- \*\*reviewed_targets_count\*\*: (\d+)\n"
-        r"- \*\*matched_contract_files_count\*\*: (\d+)\n)?"
+        r"- \*\*matched_contract_files_count\*\*: (\d+)\n"
+        r"- \*\*karpathy_lens_present\*\*: (.*)\n)?"
         r")?"
     )
     match = re.search(pattern, content)
@@ -930,6 +937,7 @@ def get_review_summary(path: str) -> dict[str, Any]:
         "contract_files_count": int(groups[10]) if len(groups) > 10 and groups[10] else 0,
         "reviewed_targets_count": int(groups[11]) if len(groups) > 11 and groups[11] else 0,
         "matched_contract_files_count": int(groups[12]) if len(groups) > 12 and groups[12] else 0,
+        "karpathy_lens_present": _as_bool(groups[13]) if len(groups) > 13 and groups[13] else False,
     }
 
 
@@ -958,14 +966,15 @@ def get_research_summary(path: str) -> dict[str, Any]:
         r"- \*\*source_confidence\*\*: (.*)\n"
         r"- \*\*source_types\*\*: (.*)\n"
         r"- \*\*coverage_scope\*\*: (.*)\n"
-        r"- \*\*freshness\*\*: (.*)\n)?"
+        r"- \*\*freshness\*\*: (.*)\n"
+        r"- \*\*assumptions_logged\*\*: (.*)\n)?"
     )
     match = re.search(pattern, content)
     if not match:
         return {}
 
     groups = match.groups()
-    if not groups or len(groups) < 16 or groups[0] is None:
+    if not groups or len(groups) < 17 or groups[0] is None:
         return {}
 
     def _as_bool(value: str | None) -> bool:
@@ -995,6 +1004,7 @@ def get_research_summary(path: str) -> dict[str, Any]:
         "source_types": source_types,
         "coverage_scope": str(groups[14]).strip(),
         "freshness": str(groups[15]).strip(),
+        "assumptions_logged": _as_bool(groups[16]) if groups[16] else False,
     })
 
 
@@ -1034,6 +1044,7 @@ def update_resume_summary(
         f"- **skill_policy**: {runtime_profile.get('skill_policy', '(未设置)')}\n"
         f"- **use_skill**: {runtime_profile.get('use_skill', '(未设置)')}\n"
         f"- **skill_activation_level**: {runtime_profile.get('skill_activation_level', '(未设置)')}\n"
+        f"- **reference_selectors**: {' | '.join(runtime_profile.get('reference_selectors', [])) if runtime_profile.get('reference_selectors') else '(未设置)'}\n"
         f"- **complexity**: {runtime_profile.get('complexity', '(未设置)')}\n"
         f"- **complexity_confidence**: {runtime_profile.get('complexity_confidence', '(未设置)')}\n"
         f"- **research_found**: {research_summary.get('research_found', False)}\n"
@@ -1133,6 +1144,7 @@ def update_review_summary(
         f"- **contract_files_count**: {review_summary.get('contract_files_count', 0)}\n"
         f"- **reviewed_targets_count**: {review_summary.get('reviewed_targets_count', 0)}\n"
         f"- **matched_contract_files_count**: {review_summary.get('matched_contract_files_count', 0)}\n"
+        f"- **karpathy_lens_present**: {review_summary.get('karpathy_lens_present', False)}\n"
     )
 
     content = _replace_markdown_section(content, section)
@@ -1255,6 +1267,7 @@ def update_research_summary(
         f"- **source_types**: {' | '.join(research_summary.get('source_types', [])) if research_summary.get('source_types') else '(未设置)'}\n"
         f"- **coverage_scope**: {research_summary.get('coverage_scope', '(未设置)')}\n"
         f"- **freshness**: {research_summary.get('freshness', '(未设置)')}\n"
+        f"- **assumptions_logged**: {research_summary.get('assumptions_logged', False)}\n"
     )
 
     pattern = (
@@ -1274,7 +1287,8 @@ def update_research_summary(
         r"- \*\*source_confidence\*\*: .*\n"
         r"- \*\*source_types\*\*: .*\n"
         r"- \*\*coverage_scope\*\*: .*\n"
-        r"- \*\*freshness\*\*: .*\n)?"
+        r"- \*\*freshness\*\*: .*\n"
+        r"- \*\*assumptions_logged\*\*: .*\n)?"
     )
     if re.search(pattern, content):
         content = re.sub(pattern, section, content, count=1)

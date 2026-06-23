@@ -4,6 +4,15 @@ phase: THINKING
 status: implemented
 description: Expert perspective reasoning with first-principles analysis, tree-of-thoughts, and quantitative evaluation
 tags: [phase, thinking, expert-reasoning, first-principles, tree-of-thoughts]
+route_terms:
+  - 分析
+  - 思考
+  - 推演
+  - 判断
+  - 矛盾
+  - 第一性原理
+  - tree-of-thought
+route_synopsis: 分析问题 思考路径 第一性原理 矛盾分析 调查研究 阶段判断 局部攻坚
 tiers:
   - tier_core
   - tier_process

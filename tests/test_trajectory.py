@@ -204,6 +204,56 @@ class TestResumePoint(unittest.TestCase):
         logger.enter_phase("EXECUTING")
         # 模拟中断 - 没有exit_phase和complete
 
+        workflow_state = Path(self.workdir) / ".workflow_state.json"
+        workflow_state.write_text(json.dumps({
+            "session_id": original_session_id,
+            "phase": {
+                "current": "EXECUTING",
+                "history": [
+                    {"phase": "PLANNING", "entered_at": "2026-04-01T00:00:00", "exited_at": "2026-04-01T00:01:00"},
+                    {"phase": "EXECUTING", "entered_at": "2026-04-01T00:01:00", "exited_at": None},
+                ],
+            },
+            "task": {
+                "task_id": "T001",
+                "title": "测试中断",
+                "status": "in_progress",
+                "description": "复杂问题攻坚",
+                "priority": "P1",
+                "owned_files": [],
+                "dependencies": [],
+                "verification": "",
+                "created_at": "2026-04-01T00:00:00",
+                "completed_at": None,
+                "progress": 0,
+            },
+            "decisions": [],
+            "file_changes": [],
+            "artifacts": [],
+            "metadata": {
+                "thinking_handoff_contract": {
+                    "version": "v1",
+                    "selector_decision": "contradiction_analysis",
+                    "selector_reason": "复杂问题攻坚: 调查研究 | 矛盾分析 | 集中力量 | 实践认知 | 批评自我批评",
+                    "investigation_conclusion": "先做事实收集",
+                    "verification_signals": ["sources:0"],
+                    "planning_implications": ["先做事实收集"],
+                    "open_unknowns": [],
+                },
+                "thinking_method_orchestration": {
+                    "version": "v1",
+                    "mode": "contradiction_analysis",
+                    "workflow_label": "复杂问题攻坚",
+                    "sequence": [
+                        {"step_id": "S1", "method": "调查研究", "objective": "先复现与确认关键现象"},
+                        {"step_id": "S2", "method": "矛盾分析", "objective": "隔离现象与根因的主要矛盾"},
+                    ],
+                    "planning_focus": ["根因优先", "单点突破"],
+                    "verification_focus": ["可复现样本存在"],
+                },
+            },
+        }), encoding="utf-8")
+
         update_thinking_summary(
             str(Path(self.workdir) / "SESSION-STATE.md"),
             {
@@ -269,6 +319,14 @@ class TestResumePoint(unittest.TestCase):
         self.assertEqual(result["resume_summary"]["thinking_summary"]["workflow_label"], "复杂问题攻坚")
         self.assertEqual(result["resume_summary"]["thinking_summary"]["thinking_mode"], "contradiction_analysis")
         self.assertEqual(
+            result["resume_summary"]["thinking_handoff_contract"]["selector_decision"],
+            "contradiction_analysis",
+        )
+        self.assertEqual(
+            result["resume_summary"]["thinking_method_orchestration"]["mode"],
+            "contradiction_analysis",
+        )
+        self.assertEqual(
             result["resume_summary"]["thinking_summary"]["thinking_methods"],
             ["调查研究", "矛盾分析", "集中力量", "实践认知", "批评自我批评"],
         )
@@ -286,6 +344,14 @@ class TestResumePoint(unittest.TestCase):
         self.assertEqual(resumed_trajectory["resume_summary"]["debug_summary"]["debug_source"], "state_fallback")
         self.assertEqual(resumed_trajectory["resume_summary"]["thinking_summary"]["workflow_label"], "复杂问题攻坚")
         self.assertEqual(resumed_trajectory["resume_summary"]["thinking_summary"]["thinking_mode"], "contradiction_analysis")
+        self.assertEqual(
+            resumed_trajectory["resume_summary"]["thinking_handoff_contract"]["selector_decision"],
+            "contradiction_analysis",
+        )
+        self.assertEqual(
+            resumed_trajectory["resume_summary"]["thinking_method_orchestration"]["mode"],
+            "contradiction_analysis",
+        )
         self.assertEqual(
             resumed_trajectory["resume_summary"]["thinking_summary"]["thinking_methods"],
             ["调查研究", "矛盾分析", "集中力量", "实践认知", "批评自我批评"],

@@ -60,8 +60,8 @@ The actual executable surface:
 |------|--------|-------------|
 | `.workflow_state.json` | ✅ Primary | Unified state (schema validated, contains trigger_type) |
 | `.artifacts.json` | ✅ Active | Artifact registry (progress, plan, session, tracker) |
-| `SESSION-STATE.md` | ✅ Active | Session state (markdown) |
-| `progress.md` | ✅ Active | Phase progress (markdown) |
+| `SESSION-STATE.md` | 🔄 Sidecar | Compatibility sidecar (markdown; maintained by `memory_ops.py`), not source of truth |
+| `progress.md` | 🔄 Sidecar | Human-readable progress sidecar (markdown), not source of truth |
 | `task_plan.md` | 🔄 Legacy | Compatibility projection only; new planning uses `.specs/<feature>/...` |
 
 ## Execution Flow (Current Runtime)
@@ -83,6 +83,7 @@ Key runtime behavior:
 - Source of truth: `.workflow_state.json` via `scripts/unified_state.py`.
 - Human-readable sidecar: `SESSION-STATE.md` + `progress.md`.
 - Recovery chain: trajectory + checkpoint/handoff + `resume_summary`.
+- Handoff/resume contract metadata is recorded in `.workflow_state.json` (e.g. `decisions[].metadata.resume_summary`); markdown sidecars are compatibility outputs.
 - Artifact tracking: `.artifacts.json` (state, plan, findings, review, summaries).
 - Validation now checks both state schema and state/sidecar alignment.
 
@@ -129,6 +130,27 @@ Key runtime behavior:
 - Benchmark and production workloads are closer than before, but not identical.
 - Some compatibility surfaces (`task_plan.md`, markdown sidecars) are still retained.
 - Multi-agent orchestration exists as foundations, not full autonomous swarm runtime.
+
+## Scenario Mapping
+
+Use the smallest phase chain that still matches the task:
+
+| Scenario | Preferred Entry | Why |
+|---|---|---|
+| Need external facts, current best practice, or source-backed comparison | `RESEARCH` | Pull evidence first, then let later phases consume findings |
+| Need judgment, tradeoff analysis, or “who understands this best” reasoning | `THINKING` | Produce a reasoning summary before task breakdown |
+| Already know the goal and need executable steps/files/tasks | `PLANNING` | Generate `.specs/<feature>/...` and the canonical task chain |
+| Bug is known, local, and reproducible | `DEBUGGING` | Start light, escalate only when failure signals justify it |
+| Implementation path is already concrete and bounded | `EXECUTING` | Go straight to code and verification |
+| Task spans multiple modules/files or needs research + planning + implementation | `FULL_WORKFLOW` | Let runtime choose the minimum mandatory phase sequence by complexity |
+
+## Honest Boundaries
+
+- `SESSION-STATE.md` and `progress.md` are compatibility sidecars, not authority surfaces.
+- `thinking_handoff_contract` is state-first metadata carried through snapshot/checkpoint/resume; it is not the same thing as `.contract.json`.
+- Router matching is still largely keyword/order based; it is not a full semantic planner.
+- `FULL_WORKFLOW` does not mean “always run every phase”; the runtime still chooses the smallest required sequence by complexity.
+- Team orchestration primitives exist, but this repo is not claiming a fully autonomous swarm runtime.
 
 ## Quickstart
 

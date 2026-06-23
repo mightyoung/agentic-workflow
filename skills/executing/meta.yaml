@@ -4,6 +4,15 @@ phase: EXECUTING
 status: implemented
 description: TDD development cycle and code implementation aligned with .specs, .contract.json, run_tracker.py and step_recorder.py
 tags: [phase, executing, tdd, reflexion, agentsys]
+route_terms:
+  - 实现
+  - 编码
+  - 开发
+  - 修功能
+  - TDD
+  - 测试驱动
+  - 写代码
+route_synopsis: 实现功能 编写代码 TDD 测试驱动 最小实现 跑验证 修改文件 执行任务
 tiers:
   - tier_core
   - tier_process

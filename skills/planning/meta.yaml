@@ -4,6 +4,15 @@ phase: PLANNING
 status: implemented
 description: Task decomposition and plan creation using spec-kit chain, tasks.md and .contract.json
 tags: [phase, planning]
+route_terms:
+  - 计划
+  - 规划
+  - 拆分
+  - 验收
+  - tasks
+  - spec
+  - contract
+route_synopsis: 规划任务拆分 验收标准 计划文件 spec tasks contract 执行顺序 里程碑
 tiers:
   - tier_core
   - tier_process

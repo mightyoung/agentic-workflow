@@ -14,6 +14,7 @@ ROOT = Path(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import memory_longterm  # noqa: E402
+import frontier_scheduler  # noqa: E402
 from memory_ops import update_planning_summary, update_review_summary, update_thinking_summary  # noqa: E402
 import runtime_profile  # noqa: E402
 import search_adapter  # noqa: E402
@@ -58,6 +59,7 @@ class TestWorkflowEngine(unittest.TestCase):
         self.assertIn("skill_policy", session_state)
         self.assertIn("use_skill", session_state)
         self.assertIn("skill_activation_level", session_state)
+        self.assertIn("reference_selectors", session_state)
         self.assertIn("## 计划摘要", session_state)
         self.assertIn("plan_digest", session_state)
 
@@ -96,6 +98,19 @@ class TestWorkflowEngine(unittest.TestCase):
         tracker = json.loads((Path(self.temp_dir) / ".task_tracker.json").read_text(encoding="utf-8"))
         self.assertEqual(tracker["tasks"], [])
 
+    def test_initialize_review_fix_prompt_is_not_misclassified_as_chat(self):
+        prompt = (
+            "Work inside this repository. Review a workflow-engine issue, apply the minimal fix, "
+            "verify the result, and close the task with explicit review evidence."
+        )
+
+        result = workflow_engine.initialize_workflow(prompt, workdir=self.temp_dir)
+
+        self.assertNotEqual(result["trigger_type"], "DIRECT_ANSWER")
+        self.assertNotEqual(result["phase"], "DIRECT_ANSWER")
+        self.assertEqual(result["profile_source"], "middleware+router")
+        self.assertTrue(result["created_task"])
+
     def test_initialize_full_workflow_uses_runtime_profile(self):
         result = workflow_engine.initialize_workflow("/agentic-workflow 开发一个电商系统", workdir=self.temp_dir)
 
@@ -127,16 +142,48 @@ class TestWorkflowEngine(unittest.TestCase):
         snapshot = workflow_engine.get_workflow_snapshot(self.temp_dir)
         self.assertEqual(snapshot["runtime_profile_summary"]["skill_activation_level"], 75)
         self.assertEqual(snapshot["runtime_profile_summary"]["complexity"], "M")
+        self.assertEqual(snapshot["runtime_profile_summary"]["reference_selectors"], [])
 
         unified_snapshot = unified_state.get_state_snapshot(self.temp_dir)
         self.assertEqual(unified_snapshot["runtime_profile_summary"]["skill_activation_level"], 75)
         self.assertEqual(unified_snapshot["failure_event_summary"]["failure_event_count"], 0)
         self.assertEqual(unified_snapshot["runtime_profile_summary"]["complexity"], "M")
+        self.assertEqual(unified_snapshot["runtime_profile_summary"]["reference_selectors"], [])
 
     def test_runtime_profile_activation_is_size_sensitive_for_executing(self):
         self.assertEqual(runtime_profile.skill_activation_level_for_phase("EXECUTING", "XS"), 50)
         self.assertEqual(runtime_profile.skill_activation_level_for_phase("EXECUTING", "M"), 75)
         self.assertEqual(runtime_profile.skill_activation_level_for_phase("DEBUGGING", "M"), 25)
+
+    def test_reference_selectors_are_empty_below_100_activation(self):
+        selectors = runtime_profile.reference_selectors_for_context(
+            "EXECUTING",
+            "XL",
+            75,
+            task_text="拆成两个并行子任务执行",
+        )
+        self.assertEqual(selectors, [])
+
+    def test_reference_selectors_for_executing_parallel_context(self):
+        selectors = runtime_profile.reference_selectors_for_context(
+            "EXECUTING",
+            "XL",
+            100,
+            task_text="拆成两个并行子任务执行",
+        )
+        self.assertEqual(selectors, ["parallel"])
+
+    def test_reference_selectors_for_debugging_hard_case(self):
+        selectors = runtime_profile.reference_selectors_for_context(
+            "DEBUGGING",
+            "M",
+            100,
+            task_text="排查环境依赖导致的无法复现问题",
+            failure_count=3,
+        )
+        self.assertIn("report", selectors)
+        self.assertIn("evidence", selectors)
+        self.assertIn("hard", selectors)
 
     def test_runtime_profile_degrades_local_debugging_tasks(self):
         local_debug_text = "修复这个单文件 bug 并补一个回归"
@@ -197,6 +244,34 @@ class TestWorkflowEngine(unittest.TestCase):
         has_qiushi = any(term in thinking_prompt for term in qiushi_terms)
         self.assertTrue(has_qiushi, f"Thinking prompt missing qiushi terms: {thinking_prompt[:200]}")
 
+    def test_runtime_profile_package_import_still_uses_tier_files(self):
+        import importlib
+
+        sys.path.insert(0, str(ROOT))
+        packaged_runtime_profile = importlib.import_module("scripts.runtime_profile")
+        prompt, tokens = packaged_runtime_profile.build_skill_context("EXECUTING", "M", workdir=".")
+
+        self.assertGreater(tokens, 0)
+        self.assertIn("<!-- tier:10% -->", prompt)
+        self.assertIn("Execution Gate", prompt)
+
+    def test_runtime_profile_reference_selector_loads_only_parallel_section(self):
+        prompt, tokens = runtime_profile.build_skill_context(
+            "EXECUTING",
+            "XL",
+            activation_level=100,
+            task_text="拆成两个并行子任务执行",
+            workdir=self.temp_dir,
+        )
+        self.assertGreater(tokens, 0)
+        self.assertIn("## Parallel Dispatch Template", prompt)
+        self.assertNotIn("## TASK_NOTES Template", prompt)
+
+    def test_initialize_executing_workflow_keeps_reference_disabled_by_default(self):
+        result = workflow_engine.initialize_workflow("用TDD方式实现一个栈", workdir=self.temp_dir)
+        self.assertEqual(result["skill_activation_level"], 75)
+        self.assertNotIn("## Parallel Dispatch Template", result["skill_context"])
+
     def test_thinking_context_includes_qiushi_summary(self):
         workflow_engine.initialize_workflow("从零开始设计一个新系统", workdir=self.temp_dir)
 
@@ -237,6 +312,98 @@ class TestWorkflowEngine(unittest.TestCase):
         self.assertIn("## THINKING Summary", progress_content)
         self.assertIn("thinking_mode: investigation_first", progress_content)
         self.assertIn("thinking_methods: 调查研究 | 矛盾分析 | 群众路线 | 持久战略", progress_content)
+
+    def test_thinking_to_planning_persists_handoff_contract(self):
+        workflow_engine.initialize_workflow("从零开始设计一个新系统", workdir=self.temp_dir)
+        workflow_engine.advance_workflow(
+            "THINKING",
+            workdir=self.temp_dir,
+            progress=30,
+            note="prepare thinking handoff",
+        )
+        result = workflow_engine.advance_workflow(
+            "PLANNING",
+            workdir=self.temp_dir,
+            progress=40,
+            note="consume thinking handoff",
+        )
+
+        self.assertEqual(result["phase"], "PLANNING")
+        state = unified_state.load_state(self.temp_dir)
+        self.assertIsNotNone(state)
+        contract = state.metadata.get("thinking_handoff_contract", {})
+        self.assertEqual(contract["selector_decision"], "investigation_first")
+        self.assertNotIn(contract["selector_decision"], {"", "unset", "(未设置)"})
+        orchestration = state.metadata.get("thinking_method_orchestration", {})
+        self.assertEqual(orchestration["mode"], "investigation_first")
+        self.assertEqual(orchestration["workflow_label"], "新项目启动")
+        self.assertGreaterEqual(len(orchestration["sequence"]), 4)
+        self.assertEqual(orchestration["sequence"][0]["method"], "调查研究")
+
+        snapshot = workflow_engine.get_workflow_snapshot(self.temp_dir)
+        self.assertEqual(
+            snapshot["thinking_handoff_contract"]["selector_decision"],
+            "investigation_first",
+        )
+        self.assertEqual(
+            snapshot["context_for_next_phase"]["thinking_handoff_contract"]["selector_decision"],
+            "investigation_first",
+        )
+        self.assertEqual(
+            snapshot["thinking_method_orchestration"]["mode"],
+            "investigation_first",
+        )
+        self.assertEqual(
+            snapshot["context_for_next_phase"]["thinking_method_orchestration"]["mode"],
+            "investigation_first",
+        )
+        self.assertIn(
+            "事实优先",
+            snapshot["context_for_next_phase"]["thinking_method_orchestration"]["planning_focus"],
+        )
+
+        tasks_path = next(Path(self.temp_dir).glob(".specs/*/tasks.md"))
+        tasks_content = tasks_path.read_text(encoding="utf-8")
+        self.assertIn("## Planning", tasks_content)
+        self.assertIn("Fact Baseline and Planning Slice", tasks_content)
+        self.assertIn("**Priority:** P0", tasks_content)
+
+        planning_tasks, planning_source = frontier_scheduler.load_planning_tasks(self.temp_dir)
+        self.assertEqual(planning_source, "tasks.md")
+        planning_anchor = next(
+            task for task in planning_tasks
+            if task["title"] == "Fact Baseline and Planning Slice"
+        )
+        self.assertEqual(planning_anchor["priority"], "P0")
+        self.assertEqual(planning_anchor["section"], "Planning")
+        story_tasks = [task for task in planning_tasks if task["id"].startswith("US")]
+        self.assertGreater(len(story_tasks), 0)
+        self.assertTrue(
+            any(planning_anchor["id"] in task.get("dependencies", []) for task in story_tasks),
+            "expected at least one story task to depend on the orchestration anchor task",
+        )
+
+        artifacts = snapshot["artifact_registry"]
+        matching = [
+            artifact for artifact in artifacts
+            if artifact.get("type") == "summary"
+            and artifact.get("phase") == "THINKING"
+            and isinstance(artifact.get("metadata"), dict)
+            and artifact["metadata"].get("contract_name") == "thinking_handoff_contract"
+            and artifact["metadata"].get("version") == "v1"
+            and Path(artifact.get("path", "")).name == f"thinking_handoff_contract_{state.session_id}.json"
+        ]
+        self.assertEqual(len(matching), 1)
+        orchestration_artifacts = [
+            artifact for artifact in artifacts
+            if artifact.get("type") == "summary"
+            and artifact.get("phase") == "THINKING"
+            and isinstance(artifact.get("metadata"), dict)
+            and artifact["metadata"].get("orchestration_name") == "thinking_method_orchestration"
+            and artifact["metadata"].get("version") == "v1"
+            and Path(artifact.get("path", "")).name == f"thinking_method_orchestration_{state.session_id}.json"
+        ]
+        self.assertEqual(len(orchestration_artifacts), 1)
 
         workflow_engine.advance_workflow(
             "REVIEWING",
@@ -412,6 +579,7 @@ class TestWorkflowEngine(unittest.TestCase):
             use_skill=True,
             skill_activation_level=25,
             tokens_expected=512,
+            reference_selectors=["parallel"],
             profile_source="manual-drift",
             complexity="S",
             complexity_confidence=0.1,
@@ -619,10 +787,26 @@ class TestWorkflowEngine(unittest.TestCase):
         self.assertIn("search_results", research_summary["source_types"])
         self.assertEqual(research_summary["coverage_scope"], "normal")
         self.assertEqual(research_summary["freshness"], "current")
+        self.assertFalse(research_summary["assumptions_logged"])
         self.assertEqual(
             snapshot["context_for_next_phase"]["research_summary"]["research_source"],
             "findings_session",
         )
+
+    def test_research_summary_detects_assumption_log_in_findings(self):
+        findings_dir = Path(self.temp_dir) / ".research" / "findings"
+        findings_dir.mkdir(parents=True, exist_ok=True)
+        findings_path = findings_dir / "findings_latest.md"
+        findings_path.write_text(
+            "# 研究发现\n\n"
+            "## 假设清单\n"
+            "- 已确认事实：A\n"
+            "- 待验证假设：B\n",
+            encoding="utf-8",
+        )
+
+        summary = unified_state.get_research_summary(self.temp_dir)
+        self.assertTrue(summary["assumptions_logged"])
 
     def test_research_no_results_generates_explicit_degraded_report(self):
         workflow_engine.initialize_workflow("帮我搜索最佳实践", workdir=self.temp_dir)
@@ -692,7 +876,13 @@ class TestQualityGateCompletionBlock(unittest.TestCase):
         import shutil
         shutil.rmtree(self.temp_dir, ignore_errors=True)
 
-    def _setup_code_task_with_gate(self, gate_value, with_review: bool = False, review_files_reviewed: int = 1):
+    def _setup_code_task_with_gate(
+        self,
+        gate_value,
+        with_review: bool = False,
+        review_files_reviewed: int = 1,
+        include_karpathy_lens: bool = True,
+    ):
         """Set up a workflow with a code task that has explicit gate value."""
         # Init with EXECUTING (code task)
         workflow_engine.initialize_workflow("帮我实现这个功能", workdir=self.temp_dir)
@@ -745,6 +935,15 @@ class TestQualityGateCompletionBlock(unittest.TestCase):
 ## Verdict
 - Status: REVIEWED
 """.format(files_reviewed=review_files_reviewed)
+            if include_karpathy_lens:
+                review_content += """
+
+## Karpathy Review Lens
+- 该实现是否过度设计: 否
+- 是否存在越界修改: 否
+- 是否有更小且同样满足需求的实现路径: 无
+- 当前验证是否足以支撑“可交付”结论: 是
+"""
             (review_dir / "review_latest.md").write_text(review_content, encoding="utf-8")
             (review_dir / "review_test.md").write_text(review_content, encoding="utf-8")
 
@@ -781,6 +980,13 @@ class TestQualityGateCompletionBlock(unittest.TestCase):
         with self.assertRaises(ValueError) as ctx:
             workflow_engine.complete_workflow(workdir=self.temp_dir, final_state="completed")
         self.assertIn("review artifact not found", str(ctx.exception))
+
+    def test_complete_blocks_when_review_missing_karpathy_lens(self):
+        """complete_workflow must block when review lacks Karpathy Review Lens."""
+        self._setup_code_task_with_gate(True, with_review=True, include_karpathy_lens=False)
+        with self.assertRaises(ValueError) as ctx:
+            workflow_engine.complete_workflow(workdir=self.temp_dir, final_state="completed")
+        self.assertIn("review karpathy lens missing", str(ctx.exception))
 
     def test_advance_to_complete_blocks_when_quality_gate_none(self):
         """advance(phase=COMPLETE) must block when quality_gates_passed=None for code tasks."""

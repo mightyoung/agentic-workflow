@@ -524,6 +524,8 @@ def _build_resume_summary(
     review_summary: dict[str, Any] | None = None,
     debug_summary: dict[str, Any] | None = None,
     thinking_summary: dict[str, Any] | None = None,
+    thinking_handoff_contract: dict[str, Any] | None = None,
+    thinking_method_orchestration: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """构建恢复摘要，写入恢复轨迹根节点。"""
     phases = original_trajectory.get("phases", [])
@@ -547,6 +549,8 @@ def _build_resume_summary(
     review_summary = review_summary or {}
     debug_summary = debug_summary or {}
     thinking_summary = thinking_summary or {}
+    thinking_handoff_contract = thinking_handoff_contract or {}
+    thinking_method_orchestration = thinking_method_orchestration or {}
     return {
         "original_session_id": original_session_id,
         "original_run_id": original_trajectory.get("run_id", ""),
@@ -560,6 +564,8 @@ def _build_resume_summary(
         "review_summary": review_summary,
         "debug_summary": debug_summary,
         "thinking_summary": thinking_summary,
+        "thinking_handoff_contract": thinking_handoff_contract,
+        "thinking_method_orchestration": thinking_method_orchestration,
         "phase_count": len(phases),
         "errored_phase_count": len(errored_phases),
         "latest_errored_phase": latest_error,
@@ -681,22 +687,35 @@ def resume_from_point(workdir: str, session_id: str, resume_phase: str | None = 
     planning_summary: dict[str, Any] = {}
     review_summary: dict[str, Any] = {}
     debug_summary: dict[str, Any] = {}
+    thinking_handoff_contract: dict[str, Any] = {}
+    thinking_method_orchestration: dict[str, Any] = {}
     try:
         from memory_ops import get_planning_summary, get_research_summary, get_review_summary
-        from unified_state import get_debug_summary as get_state_debug_summary, get_thinking_summary as get_state_thinking_summary, load_state
+        from unified_state import (
+            get_debug_summary as get_state_debug_summary,
+            get_thinking_handoff_contract as get_state_thinking_handoff_contract,
+            get_thinking_method_orchestration as get_state_thinking_method_orchestration,
+            get_thinking_summary as get_state_thinking_summary,
+            load_state,
+        )
 
         session_state = str(Path(workdir) / "SESSION-STATE.md")
         planning_summary = get_planning_summary(session_state)
         research_summary = get_research_summary(session_state)
         review_summary = get_review_summary(session_state)
-        debug_summary = get_state_debug_summary(workdir, load_state(workdir))
-        thinking_summary = get_state_thinking_summary(workdir, load_state(workdir))
+        current_state = load_state(workdir)
+        debug_summary = get_state_debug_summary(workdir, current_state)
+        thinking_summary = get_state_thinking_summary(workdir, current_state)
+        thinking_handoff_contract = get_state_thinking_handoff_contract(workdir, current_state)
+        thinking_method_orchestration = get_state_thinking_method_orchestration(workdir, current_state)
     except Exception:
         thinking_summary = {}
         research_summary = {}
         planning_summary = {}
         review_summary = {}
         debug_summary = {}
+        thinking_handoff_contract = {}
+        thinking_method_orchestration = {}
 
     if not planning_summary:
         try:
@@ -763,6 +782,8 @@ def resume_from_point(workdir: str, session_id: str, resume_phase: str | None = 
                 review_summary=review_summary,
                 debug_summary=debug_summary,
                 thinking_summary=thinking_summary,
+                thinking_handoff_contract=thinking_handoff_contract,
+                thinking_method_orchestration=thinking_method_orchestration,
             )
             resume_summary["debug_summary"] = debug_summary
             return {
@@ -815,6 +836,8 @@ def resume_from_point(workdir: str, session_id: str, resume_phase: str | None = 
         review_summary=review_summary,
         debug_summary=debug_summary,
         thinking_summary=thinking_summary,
+        thinking_handoff_contract=thinking_handoff_contract,
+        thinking_method_orchestration=thinking_method_orchestration,
     )
     resume_summary["debug_summary"] = debug_summary
 

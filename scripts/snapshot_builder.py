@@ -34,6 +34,8 @@ from unified_state import (
     get_research_summary,
     get_review_summary,
     get_runtime_profile_summary,
+    get_thinking_handoff_contract,
+    get_thinking_method_orchestration,
     get_thinking_summary,
     load_state,
     workflow_state_path,
@@ -55,6 +57,8 @@ def _build_phase_context(current_phase: str, workdir: str, session_id: str) -> d
     memory_query = ""
     memory_intent = "auto"
     research_summary: dict[str, Any] = {}
+    thinking_handoff_contract: dict[str, Any] = {}
+    thinking_method_orchestration: dict[str, Any] = {}
 
     try:
         state = load_state(workdir)
@@ -170,6 +174,8 @@ def _build_phase_context(current_phase: str, workdir: str, session_id: str) -> d
         canonical_tasks = _find_canonical_tasks_path(workdir)
         contract_json = workdir_path / ".contract.json"
         legacy_plan = workdir_path / "task_plan.md"
+        thinking_handoff_contract = get_thinking_handoff_contract(workdir, state)
+        thinking_method_orchestration = get_thinking_method_orchestration(workdir, state)
         if canonical_tasks and canonical_tasks.exists():
             files_to_read.append(str(canonical_tasks))
             if contract_json.exists():
@@ -180,6 +186,18 @@ def _build_phase_context(current_phase: str, workdir: str, session_id: str) -> d
             if contract_json.exists():
                 files_to_read.append(str(contract_json))
             summary = "Legacy task plan available. Execute tasks in priority order and follow the contract."
+        if thinking_handoff_contract:
+            summary = (
+                f"{summary} THINKING handoff contract available for planning."
+                if summary
+                else "THINKING handoff contract available for planning."
+            )
+        if thinking_method_orchestration:
+            summary = (
+                f"{summary} Method orchestration available for planning order."
+                if summary
+                else "Method orchestration available for planning order."
+            )
 
     elif current_phase == "EXECUTING":
         # EXECUTING produces code changes — REVIEWING should diff them
@@ -218,6 +236,8 @@ def _build_phase_context(current_phase: str, workdir: str, session_id: str) -> d
             research_summary=research_summary,
             contract_summary=contract_summary,
         )
+        thinking_handoff_contract = get_thinking_handoff_contract(workdir, state)
+        thinking_method_orchestration = get_thinking_method_orchestration(workdir, state)
         thinking_methods = thinking_summary.get("thinking_methods", [])
         methods_text = " → ".join(thinking_methods) if thinking_methods else "调查研究 → 矛盾分析 → 群众路线 → 持久战略"
         summary = (
@@ -249,6 +269,8 @@ def _build_phase_context(current_phase: str, workdir: str, session_id: str) -> d
         "summary": summary,
         "research_summary": research_summary,
         "thinking_summary": thinking_summary if current_phase == "THINKING" else {},
+        "thinking_handoff_contract": thinking_handoff_contract,
+        "thinking_method_orchestration": thinking_method_orchestration,
         "memory_query": memory_query,
         "memory_intent": memory_intent,
         "memory_hints": memory_hints,
@@ -284,6 +306,8 @@ def get_workflow_snapshot(workdir: str = ".") -> dict[str, Any]:
                 "files_to_read": [],
                 "summary": "",
                 "thinking_summary": {},
+                "thinking_handoff_contract": {},
+                "thinking_method_orchestration": {},
                 "memory_query": "",
                 "memory_intent": "auto",
                 "memory_hints": [],
@@ -325,6 +349,8 @@ def get_workflow_snapshot(workdir: str = ".") -> dict[str, Any]:
         "planning_summary": planning_summary,
         "research_summary": get_research_summary(workdir, state),
         "thinking_summary": get_thinking_summary(workdir, state),
+        "thinking_handoff_contract": get_thinking_handoff_contract(workdir, state),
+        "thinking_method_orchestration": get_thinking_method_orchestration(workdir, state),
         "review_summary": get_review_summary(workdir, state),
         "debug_summary": get_debug_summary(workdir, state),
         "failure_event_summary": get_failure_event_summary(state),

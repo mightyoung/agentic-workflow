@@ -58,8 +58,8 @@ class TestLoadTiers(unittest.TestCase):
     def test_level_100_loads_all_four_tiers(self):
         with self._patch_skills_dir():
             result = skill_assembler.load_tiers("EXECUTING", 100)
-        self.assertEqual(len(result), 4)
-        self.assertIn("Examples", result[3])
+        self.assertEqual(len(result), 3)
+        self.assertNotIn("Examples", "\n".join(result))
 
     def test_level_30_loads_only_core(self):
         """Levels between thresholds load only the lower tier."""
@@ -71,6 +71,53 @@ class TestLoadTiers(unittest.TestCase):
         with self._patch_skills_dir():
             result = skill_assembler.load_tiers("NONEXISTENT", 100)
         self.assertEqual(result, [])
+
+    def test_reference_tier_requires_explicit_load(self):
+        with self._patch_skills_dir():
+            result = skill_assembler.load_reference_tier("EXECUTING")
+        self.assertIsNotNone(result)
+        self.assertIn("Examples", result)
+
+    def test_reference_selector_loads_only_matching_sections(self):
+        phase_dir = self.skills_dir / "executing"
+        (phase_dir / "tier_reference.md").write_text(
+            textwrap.dedent(
+                """\
+                <!-- tier:100% -->
+                # EXECUTING — Reference
+
+                ## Parallel Dispatch
+                Parallel details
+
+                ## TASK_NOTES Template
+                Notes details
+                """
+            ),
+            encoding="utf-8",
+        )
+        with self._patch_skills_dir():
+            result = skill_assembler.load_reference_tier("EXECUTING", selectors="parallel")
+        self.assertIsNotNone(result)
+        self.assertIn("Parallel details", result)
+        self.assertNotIn("Notes details", result)
+
+    def test_reference_selector_missing_returns_none(self):
+        phase_dir = self.skills_dir / "executing"
+        (phase_dir / "tier_reference.md").write_text(
+            textwrap.dedent(
+                """\
+                <!-- tier:100% -->
+                # EXECUTING — Reference
+
+                ## Parallel Dispatch
+                Parallel details
+                """
+            ),
+            encoding="utf-8",
+        )
+        with self._patch_skills_dir():
+            result = skill_assembler.load_reference_tier("EXECUTING", selectors="unknown")
+        self.assertIsNone(result)
 
     def test_missing_tier_file_skipped_gracefully(self):
         """If tier_process.md is missing, level 50 still loads tier_core."""
@@ -188,6 +235,42 @@ class TestAssembleSkillPrompt(unittest.TestCase):
         self.assertEqual(prompt, "")
         self.assertEqual(tokens, 0)
 
+    def test_include_reference_opt_in(self):
+        (self.skills_dir / "executing" / "tier_reference.md").write_text("Reference: edge cases")
+        with self._patch_skills_dir():
+            prompt_without_ref, _ = skill_assembler.assemble_skill_prompt("EXECUTING", 100)
+            prompt_with_ref, _ = skill_assembler.assemble_skill_prompt(
+                "EXECUTING",
+                100,
+                include_reference=True,
+            )
+        self.assertNotIn("Reference: edge cases", prompt_without_ref)
+        self.assertIn("Reference: edge cases", prompt_with_ref)
+
+    def test_include_reference_selector_opt_in(self):
+        (self.skills_dir / "executing" / "tier_reference.md").write_text(
+            textwrap.dedent(
+                """\
+                # EXECUTING — Reference
+
+                ## Parallel Dispatch
+                Parallel details
+
+                ## TASK_NOTES Template
+                Notes details
+                """
+            ),
+            encoding="utf-8",
+        )
+        with self._patch_skills_dir():
+            prompt, _ = skill_assembler.assemble_skill_prompt(
+                "EXECUTING",
+                100,
+                include_reference="parallel",
+            )
+        self.assertIn("Parallel details", prompt)
+        self.assertNotIn("Notes details", prompt)
+
 
 class TestTierSummary(unittest.TestCase):
     """Test tier_summary inspection."""
@@ -208,13 +291,49 @@ class TestTierSummary(unittest.TestCase):
             summary = skill_assembler.tier_summary("EXECUTING")
         self.assertIn("25%", summary)
         self.assertIn("50%", summary)
+        self.assertIn("reference_opt_in", summary)
         # 50% should be larger than 25% (cumulative)
         self.assertGreater(summary["50%"], summary["25%"])
+
+    def test_summary_100_percent_matches_default_non_reference_path(self):
+        (self.skills_dir / "executing" / "tier_full.md").write_text("z" * 700, encoding="utf-8")
+        (self.skills_dir / "executing" / "tier_reference.md").write_text("r" * 2100, encoding="utf-8")
+        with self._patch_skills_dir():
+            summary = skill_assembler.tier_summary("EXECUTING")
+        self.assertEqual(summary["100%"], summary["75%"])
+        self.assertGreater(summary["reference_opt_in"], 0)
 
     def test_unknown_phase_returns_empty(self):
         with self._patch_skills_dir():
             summary = skill_assembler.tier_summary("NONEXISTENT")
         self.assertEqual(summary, {})
+
+
+class TestRepoTierBudgets(unittest.TestCase):
+    """Guard against active-path tier bloat in the real repo."""
+
+    def test_active_path_default_tiers_stay_within_reduce_budgets(self):
+        executing = skill_assembler.tier_summary("EXECUTING")
+        reviewing = skill_assembler.tier_summary("REVIEWING")
+        debugging = skill_assembler.tier_summary("DEBUGGING")
+
+        self.assertLessEqual(executing["75%"], 700)
+        self.assertLessEqual(reviewing["50%"], 450)
+        self.assertLessEqual(reviewing["75%"], 700)
+        self.assertLessEqual(debugging["75%"], 750)
+
+        self.assertGreater(executing["75%"], executing["50%"])
+        self.assertGreater(reviewing["75%"], reviewing["50%"])
+        self.assertGreater(debugging["75%"], debugging["50%"])
+
+    def test_active_path_reference_tiers_stay_within_opt_in_budgets(self):
+        executing = skill_assembler.tier_summary("EXECUTING")
+        reviewing = skill_assembler.tier_summary("REVIEWING")
+        debugging = skill_assembler.tier_summary("DEBUGGING")
+
+        self.assertLessEqual(executing["reference_opt_in"], 300)
+        self.assertLessEqual(reviewing["reference_opt_in"], 300)
+        self.assertLessEqual(debugging["reference_opt_in"], 300)
 
 
 class TestBuildSkillContextIntegration(unittest.TestCase):

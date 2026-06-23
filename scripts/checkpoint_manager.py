@@ -36,6 +36,8 @@ from unified_state import (
     get_research_summary,
     get_review_summary,
     get_runtime_profile_summary,
+    get_thinking_handoff_contract,
+    get_thinking_method_orchestration,
     get_thinking_summary as get_state_thinking_summary,
     load_state,
 )
@@ -238,6 +240,8 @@ def conditional_checkpoint(
     thinking_summary = get_session_thinking_summary(str(session_state_path))
     if not thinking_summary:
         thinking_summary = get_state_thinking_summary(workdir, state)
+    thinking_handoff_contract = get_thinking_handoff_contract(workdir, state)
+    thinking_method_orchestration = get_thinking_method_orchestration(workdir, state)
     checkpoint_data = {
         "checkpoint_id": checkpoint_id,
         "session_id": session_id,
@@ -248,6 +252,8 @@ def conditional_checkpoint(
         "planning_summary": get_planning_summary(workdir, state),
         "research_summary": get_research_summary(workdir, state),
         "thinking_summary": thinking_summary,
+        "thinking_handoff_contract": thinking_handoff_contract,
+        "thinking_method_orchestration": thinking_method_orchestration,
         "review_summary": get_review_summary(workdir, state),
         "debug_summary": get_debug_summary(workdir, state),
         "failure_event_summary": get_failure_event_summary(state),
@@ -378,6 +384,23 @@ def conditional_checkpoint(
 - Contract inputs: {' | '.join(thinking_summary.get('contract_inputs', [])) if thinking_summary.get('contract_inputs') else 'unset'}
 - Reasoning trace id: {thinking_summary.get('reasoning_trace_id') or 'unset'}
 - Confidence level: {thinking_summary.get('confidence_level') or 'unset'}
+
+## THINKING Handoff Contract
+- Version: {thinking_handoff_contract.get('version') or 'unset'}
+- Selector decision: {thinking_handoff_contract.get('selector_decision') or 'unset'}
+- Selector reason: {thinking_handoff_contract.get('selector_reason') or 'unset'}
+- Investigation conclusion: {thinking_handoff_contract.get('investigation_conclusion') or 'unset'}
+- Verification signals: {' | '.join(thinking_handoff_contract.get('verification_signals', [])) if thinking_handoff_contract.get('verification_signals') else 'unset'}
+- Planning implications: {' | '.join(thinking_handoff_contract.get('planning_implications', [])) if thinking_handoff_contract.get('planning_implications') else 'unset'}
+- Open unknowns: {' | '.join(thinking_handoff_contract.get('open_unknowns', [])) if thinking_handoff_contract.get('open_unknowns') else 'unset'}
+
+## THINKING Method Orchestration
+- Version: {thinking_method_orchestration.get('version') or 'unset'}
+- Mode: {thinking_method_orchestration.get('mode') or 'unset'}
+- Workflow label: {thinking_method_orchestration.get('workflow_label') or 'unset'}
+- Sequence steps: {len(thinking_method_orchestration.get('sequence', []))}
+- Planning focus: {' | '.join(thinking_method_orchestration.get('planning_focus', [])) if thinking_method_orchestration.get('planning_focus') else 'unset'}
+- Verification focus: {' | '.join(thinking_method_orchestration.get('verification_focus', [])) if thinking_method_orchestration.get('verification_focus') else 'unset'}
 
 ## Review Summary
 - Review found: {checkpoint_data['review_summary'].get('review_found', False)}

@@ -9,6 +9,11 @@
 3. **代码质量审查** - 逐文件分析边界条件、测试覆盖、安全隐患
 4. **路由决策** - 有阻断问题进入 DEBUGGING，否则进入 COMPLETE
 
+Karpathy 对齐视角：
+- 检查是否过度设计
+- 检查是否存在越界修改
+- 检查每段主要 diff 是否都能追溯到任务
+
 ## 铁律
 
 **NO REVIEWING WITHOUT READING THE ACTUAL DIFF FIRST**

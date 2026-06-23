@@ -122,6 +122,60 @@ class TestComputeFrontier(unittest.TestCase):
             self.assertEqual(len(result["executable_frontier"]), 2)
             self.assertEqual(len(result["conflict_groups"]), 0)
 
+    def test_frontier_prefers_newest_tasks_file_not_newest_feature_directory(self):
+        """Canonical selection should follow tasks.md freshness, not unrelated directory touches."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            feature_a = Path(tmpdir) / ".specs" / "feature-a"
+            feature_b = Path(tmpdir) / ".specs" / "feature-b"
+            feature_a.mkdir(parents=True, exist_ok=True)
+            feature_b.mkdir(parents=True, exist_ok=True)
+
+            tasks_a = feature_a / "tasks.md"
+            tasks_b = feature_b / "tasks.md"
+            tasks_a.write_text(
+                """## User Story 1
+
+- [ ] **US1-1:** Canonical A [P]
+  - **Files:** `src/a.py`
+  - **Verification:** pytest tests/test_a.py -v
+""",
+                encoding="utf-8",
+            )
+            tasks_b.write_text(
+                """## User Story 2
+
+- [ ] **US2-1:** Canonical B [P]
+  - **Files:** `src/b.py`
+  - **Verification:** pytest tests/test_b.py -v
+""",
+                encoding="utf-8",
+            )
+
+            os.utime(tasks_a, (2_000_000_000, 2_000_000_000))
+            (feature_b / "notes.md").write_text("newer directory noise", encoding="utf-8")
+
+            result = compute_frontier(tmpdir)
+            self.assertEqual(result["plan_source"], "tasks.md")
+            self.assertEqual(result["executable_frontier"][0]["id"], "US1-1")
+
+    def test_frontier_reports_explicit_blocked_tasks(self):
+        """Tasks already marked blocked should remain visible in blocked_tasks."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            plan = Path(tmpdir) / "task_plan.md"
+            plan.write_text("""# Task Plan
+
+### P0
+- [ ] TASK-001: Ready Task
+  - status: backlog
+- [ ] TASK-002: Waiting Task
+  - status: blocked
+""")
+
+            result = compute_frontier(tmpdir)
+            blocked_ids = [task["id"] for task in result["blocked_tasks"]]
+            self.assertEqual(result["executable_frontier"][0]["id"], "TASK-001")
+            self.assertIn("TASK-002", blocked_ids)
+
 
 class TestConditionalCheckpoint(unittest.TestCase):
     """Test checkpoint creates real files"""
@@ -334,7 +388,27 @@ class TestConditionalCheckpoint(unittest.TestCase):
                 "file_changes": [],
                 "artifacts": [],
                 "metadata": {
-                    "complexity": "M"
+                    "complexity": "M",
+                    "thinking_handoff_contract": {
+                        "version": "v1",
+                        "selector_decision": "investigation_first",
+                        "selector_reason": "新项目启动: 调查研究 | 矛盾分析 | 群众路线 | 持久战略",
+                        "investigation_conclusion": "先做事实收集",
+                        "verification_signals": ["sources:0"],
+                        "planning_implications": ["先做事实收集"],
+                        "open_unknowns": [],
+                    },
+                    "thinking_method_orchestration": {
+                        "version": "v1",
+                        "mode": "investigation_first",
+                        "workflow_label": "新项目启动",
+                        "sequence": [
+                            {"step_id": "S1", "method": "调查研究", "objective": "先收集第一手事实与约束"},
+                            {"step_id": "S2", "method": "矛盾分析", "objective": "识别主要矛盾与次要矛盾"},
+                        ],
+                        "planning_focus": ["事实优先", "先定最小可验证切片"],
+                        "verification_focus": ["事实来源完整"],
+                    },
                 },
             }), encoding="utf-8")
 
@@ -359,6 +433,10 @@ class TestConditionalCheckpoint(unittest.TestCase):
             checkpoint_json = json.loads(checkpoint_file.read_text(encoding="utf-8"))
             self.assertEqual(checkpoint_json["thinking_summary"]["workflow_label"], "新项目启动")
             self.assertEqual(checkpoint_json["thinking_summary"]["thinking_mode"], "investigation_first")
+            self.assertEqual(checkpoint_json["thinking_handoff_contract"]["selector_decision"], "investigation_first")
+            self.assertEqual(checkpoint_json["thinking_handoff_contract"]["version"], "v1")
+            self.assertEqual(checkpoint_json["thinking_method_orchestration"]["mode"], "investigation_first")
+            self.assertEqual(checkpoint_json["thinking_method_orchestration"]["sequence"][0]["method"], "调查研究")
             self.assertEqual(
                 checkpoint_json["thinking_summary"]["thinking_methods"],
                 ["调查研究", "矛盾分析", "群众路线", "持久战略"],
@@ -369,8 +447,12 @@ class TestConditionalCheckpoint(unittest.TestCase):
             handoff_file = Path(tmpdir) / f"handoff_{result['checkpoint_id']}.md"
             handoff_content = handoff_file.read_text(encoding="utf-8")
             self.assertIn("## THINKING Summary", handoff_content)
+            self.assertIn("## THINKING Handoff Contract", handoff_content)
+            self.assertIn("## THINKING Method Orchestration", handoff_content)
             self.assertIn("Workflow label: 新项目启动", handoff_content)
             self.assertIn("Thinking mode: investigation_first", handoff_content)
+            self.assertIn("Selector decision: investigation_first", handoff_content)
+            self.assertIn("Mode: investigation_first", handoff_content)
             self.assertIn("Thinking methods: 调查研究 | 矛盾分析 | 群众路线 | 持久战略", handoff_content)
             self.assertIn("Major contradiction: 目标完整性 vs 交付节奏", handoff_content)
             self.assertIn("Memory hints count: 2", handoff_content)

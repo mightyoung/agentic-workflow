@@ -125,6 +125,7 @@ class TestSummaryGetters(unittest.TestCase):
         self.assertIsInstance(summary, dict)
         # Should return defaults, not raise
         self.assertIn("profile_source", summary)
+        self.assertIn("reference_selectors", summary)
 
     def test_get_planning_summary_no_state(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -139,10 +140,21 @@ class TestSummaryGetters(unittest.TestCase):
     def test_get_runtime_profile_with_state(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             state = create_initial_state("task")
+            if state.metadata is None:
+                state.metadata = {}
+            state.metadata["runtime_profile"] = {
+                "skill_policy": "default_enable",
+                "use_skill": True,
+                "skill_activation_level": 100,
+                "tokens_expected": 700,
+                "reference_selectors": ["parallel"],
+                "profile_source": "router",
+            }
             save_state(tmpdir, state)
             loaded = load_state(tmpdir)
             summary = get_runtime_profile_summary(loaded)
             self.assertIsInstance(summary, dict)
+            self.assertEqual(summary["reference_selectors"], ["parallel"])
 
 
 if __name__ == "__main__":
